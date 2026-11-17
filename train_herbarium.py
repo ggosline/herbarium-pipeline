@@ -1727,18 +1727,28 @@ def train(config: dict):
     do_stage1    = stage1_epochs > 0 and not resume
 
     lit = LitHerbarium(model, data, config)
-    if config.get("init_from"):
-        # Start from another run's BACKBONE (e.g. a broad all-families model) in
-        # place of the generic pretrained weights. Heads are dropped by name, not
-        # left to the shape filter: two runs with the same class count would
-        # otherwise inherit a head for the wrong classes. Stage 1 still runs and
-        # fits the new head on the frozen, already herbarium-adapted backbone.
-        print(f"Initialising backbone from {config['init_from']}")
-        init_sd = torch.load(config["init_from"], map_location="cpu", weights_only=False)["state_dict"]
-        init_sd = {k: v for k, v in init_sd.items()
-                   if not any(part == "head" or part.startswith(("head_", "geo_mlp"))
-                              for part in k.split("."))}
-        _load_compatible_state_dict(lit, init_sd)
+    if config.get("init_from") and not resume:
+        # Start from another run's BACKBONE (by default the broad all-families
+        # model) in place of the generic pretrained weights. Heads are dropped by
+        # name, not left to the shape filter: two runs with the same class count
+        # would otherwise inherit a head for the wrong classes. Stage 1 still runs
+        # and fits the new head on the frozen, already herbarium-adapted backbone.
+        init_ckpt = torch.load(config["init_from"], map_location="cpu", weights_only=False)
+        init_model = (init_ckpt.get("hyper_parameters") or {}).get("model_name")
+        if init_model and init_model != config["model_name"]:
+            if not config.get("init_from_auto"):
+                raise SystemExit(f"--init-from {config['init_from']} is a {init_model} checkpoint, "
+                                 f"but --model is {config['model_name']}.")
+            print(f"Default start checkpoint is {init_model}, not {config['model_name']}: "
+                  f"using the standard pretrained weights.")
+            config["init_from"] = None
+        else:
+            print(f"Initialising backbone from {config['init_from']}")
+            init_sd = {k: v for k, v in init_ckpt["state_dict"].items()
+                       if not any(part == "head" or part.startswith(("head_", "geo_mlp"))
+                                  for part in k.split("."))}
+            _load_compatible_state_dict(lit, init_sd)
+        del init_ckpt
 
     # ── Stage 1: frozen backbone ──────────────────────────────────────────────
     # Run as a separate trainer.fit() so that stage 2 gets its own fresh DDP
@@ -2118,6 +2128,28 @@ def train(config: dict):
 # Entry point
 # ---------------------------------------------------------------------------
 
+# Where `--init-from auto` looks for the all-families model (override with
+# $HERBARIUM_INIT_CKPT). Starting species runs from it beat the standard DINOv3
+# weights on Diospyros (+1.6 pt) and Lentibulariaceae (+8 pt), paired.
+DEFAULT_INIT_CKPT = Path.home() / ".cache" / "herbarium-pipeline" / "all-families.ckpt"
+
+
+def resolve_init_from(arg, resume=None):
+    """(checkpoint path or None, True when it came from the 'auto' default)."""
+    if resume or not arg or arg.lower() == "none":
+        return None, False
+    if arg.lower() != "auto":
+        if not Path(arg).is_file():
+            raise SystemExit(f"--init-from: no such checkpoint: {arg}")
+        return arg, False
+    cand = Path(os.environ.get("HERBARIUM_INIT_CKPT") or DEFAULT_INIT_CKPT).expanduser()
+    if cand.is_file():
+        return str(cand), True
+    print(f"No all-families start checkpoint at {cand}: using the standard pretrained weights "
+          f"(set $HERBARIUM_INIT_CKPT or --init-from to change).")
+    return None, True
+
+
 DEFAULT_CONFIG = dict(
     seed=42,
     split_seed=None,      # None → follow --seed (previous behaviour)
@@ -2149,6 +2181,7 @@ DEFAULT_CONFIG = dict(
     no_wandb=False,
     resume=None,
     init_from=None,       # checkpoint whose backbone replaces the pretrained weights
+    init_from_auto=False, # True when init_from came from the 'auto' default
     max_per_class=0,
     class_weight_beta=0.0,
     check_images=True,           # pre-flight header scan; one bad file kills a run
@@ -2251,10 +2284,14 @@ def parse_args():
     p.add_argument("--wandb-project", default=None)
     p.add_argument("--wandb-run-name", default=DEFAULT_CONFIG["wandb_run_name"])
     p.add_argument("--no-wandb", action="store_true")
-    p.add_argument("--init-from", default=None, metavar="CKPT",
+    p.add_argument("--init-from", default="auto", metavar="CKPT",
                    help="Initialise the backbone from another run's checkpoint (same --model) "
-                        "instead of the generic pretrained weights, e.g. fine-tune a genus from "
-                        "an all-families model. The head is not reused; both stages run as usual.")
+                        "instead of the generic pretrained weights. The head is not reused; both "
+                        "stages run as usual. Default 'auto': the all-families model at "
+                        "$HERBARIUM_INIT_CKPT, else " + str(DEFAULT_INIT_CKPT) + ", when that file "
+                        "exists and matches --model; otherwise the standard pretrained weights. "
+                        "'none' always uses the standard weights (use it when retraining the "
+                        "all-families model itself).")
     p.add_argument("--resume", default=None, metavar="CKPT",
                    help="Resume from checkpoint (stage 2)")
     p.add_argument("--reset-optimizer", action="store_true",
@@ -2348,6 +2385,7 @@ if __name__ == "__main__":
               flush=True)
 
     args = parse_args()
+    init_from, init_auto = resolve_init_from(args.init_from, args.resume)
     config = dict(
         sources=args.sources,
         output_dir=args.output_dir,
@@ -2383,7 +2421,8 @@ if __name__ == "__main__":
         wandb_run_name=args.wandb_run_name,
         no_wandb=args.no_wandb,
         resume=args.resume,
-        init_from=args.init_from,
+        init_from=init_from,
+        init_from_auto=init_auto,
         reset_optimizer=args.reset_optimizer,
         compile_model=not args.no_compile,
         grad_checkpoint=not args.no_grad_checkpoint,
