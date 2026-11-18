@@ -635,8 +635,12 @@ def run_inference(
     temperature: float = 1.0,
     logit_adjust: float = 0.0,
     class_counts: list[int] | None = None,
+    return_features: bool = False,
 ) -> tuple[list[list[int]], list[list[float]], list[int], list[float]]:
     """Return (top_k_indices, top_k_probs, genus_idx, genus_prob) for each path.
+
+    With return_features, a fifth element is appended: the pooled image embedding
+    of every path as a float16 [N, D] array (what the novelty score is built on).
 
     The last two are empty lists unless the model is a _DualHead carrying a
     trained genus head, in which case they are that head's top-1 genus and its
@@ -671,10 +675,15 @@ def run_inference(
 
     all_topk_preds, all_topk_probs = [], []
     all_genus_preds, all_genus_probs = [], []
+    all_feats: list[np.ndarray] = []
     for batch_tensors, _, batch_geo in tqdm(loader, desc="Inferring", unit="batch"):
         batch_tensors = batch_tensors.to(device)
         geo_arg = batch_geo.to(device) if geo_coords is not None else None
-        out = model(batch_tensors, geo_arg) if geo_coords is not None else model(batch_tensors)
+        if return_features:
+            out, feats = _forward_with_features(model, batch_tensors, geo_arg)
+            all_feats.append(feats.float().cpu().numpy().astype(np.float16))
+        else:
+            out = model(batch_tensors, geo_arg) if geo_coords is not None else model(batch_tensors)
         # _DualHead returns (species_logits, genus_logits); a plain model returns logits.
         genus_logits = None
         if isinstance(out, tuple):
@@ -710,7 +719,79 @@ def run_inference(
 
     # Genus lists are empty unless the model carries a genus head. When present
     # each element is a top-k list, parallel to all_topk_preds/probs.
+    if return_features:
+        feats = np.concatenate(all_feats) if all_feats else np.zeros((0, 0), np.float16)
+        return all_topk_preds, all_topk_probs, all_genus_preds, all_genus_probs, feats
     return all_topk_preds, all_topk_probs, all_genus_preds, all_genus_probs
+
+
+def _forward_with_features(model: nn.Module, x, geo=None):
+    """model(x) plus the pooled IMAGE embedding the classifier head reads.
+
+    Same arithmetic as the models' own forward (timm's forward is
+    forward_head(forward_features(x)); the head is the last step of that), just
+    stopped one layer early to keep the embedding. For a geo model the embedding
+    is the image part only, before the coordinates are concatenated.
+    """
+    base = model.base if isinstance(model, _DualHead) else model
+    if isinstance(base, _GeoModel):
+        feats = base.backbone(x)
+        g = geo if geo is not None else torch.zeros(feats.shape[0], 4, device=feats.device)
+        z = torch.cat([feats, base.geo_mlp(g)], dim=1)
+        logits = base.head(z)
+    else:
+        feats = z = base.forward_head(base.forward_features(x), pre_logits=True)
+        logits = base.get_classifier()(z)
+    if isinstance(model, _DualHead):
+        return (logits, model.genus_head(z)), feats
+    return logits, feats
+
+
+# ---------------------------------------------------------------------------
+# Novelty: is this sheet a taxon the model was never trained on?
+# ---------------------------------------------------------------------------
+#
+# Relative Mahalanobis distance (Ren et al. 2021) in the embedding: distance to
+# the nearest trained class, minus distance to the training set as a whole, both
+# under a covariance fitted on the TRAINING sheets. On Balsaminaceae (146 species;
+# 194 sheets of 101 species too sparse to train) it separated untrained from
+# trained species with AUROC 0.92, against 0.87 for the top probability, and held
+# up within single herbaria. It cannot tell "new taxon" from "taxon seen only a
+# handful of times": at the default cut-off 65% of held-out sheets of species
+# with 5-9 training sheets were flagged too.
+
+def _reg_inv(cov: np.ndarray) -> np.ndarray:
+    d = len(cov)
+    return np.linalg.inv(cov + 1e-3 * np.trace(cov) / d * np.eye(d))
+
+
+def fit_novelty(feats: np.ndarray, labels: np.ndarray) -> dict:
+    """Class means and precision matrices from training embeddings + class labels."""
+    x = feats.astype(np.float64)
+    classes, idx = np.unique(labels, return_inverse=True)
+    means = np.zeros((len(classes), x.shape[1]))
+    np.add.at(means, idx, x)
+    means /= np.bincount(idx)[:, None]
+    cen = x - means[idx]
+    g = x.mean(0)
+    return {"means": means, "prec": _reg_inv(cen.T @ cen / len(x)),
+            "gmean": g, "gprec": _reg_inv((x - g).T @ (x - g) / len(x)),
+            "n_train": np.array(len(x))}
+
+
+def novelty_scores(feats: np.ndarray, stats: dict, chunk: int = 4096) -> np.ndarray:
+    """Relative Mahalanobis distance per row; higher = less like any trained class."""
+    means, prec, g, gprec = stats["means"], stats["prec"], stats["gmean"], stats["gprec"]
+    mp = means @ prec                                  # [C, D]
+    mpm = np.einsum("cd,cd->c", mp, means)             # mu' P mu
+    out = np.empty(len(feats))
+    for i in range(0, len(feats), chunk):
+        x = feats[i:i + chunk].astype(np.float64)
+        xpx = np.einsum("nd,nd->n", x @ prec, x)
+        d_cls = (xpx[:, None] - 2 * x @ mp.T + mpm[None, :]).min(1)
+        xg = x - g
+        out[i:i + chunk] = d_cls - np.einsum("nd,nd->n", xg @ gprec, xg)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -978,18 +1059,22 @@ def identify(args):
         return encode_coords(df["decimalLatitude"].values, df["decimalLongitude"].values)
 
     results = []
+    want_novelty = not args.no_novelty
+    feat_parts: list[np.ndarray] = []      # embeddings, in the same order as results
 
     # --- Indets ---
     if len(df_indet) > 0:
         print(f"\nRunning inference on {len(df_indet):,} indeterminate specimens...")
         indet_paths = [Path(p) for p in df_indet["abs_path"]]
-        topk_preds, topk_probs, g_preds, g_probs = run_inference(
+        topk_preds, topk_probs, g_preds, g_probs, *f = run_inference(
             base_model, indet_paths, args.image_sz,
             args.batch_size, device,
             geo_coords=_geo_for(df_indet),
             temperature=temperature,
             logit_adjust=logit_adjust,
-            class_counts=class_counts)
+            class_counts=class_counts,
+            return_features=want_novelty)
+        feat_parts.extend(f)
         topk_preds, topk_probs = geo_rerank(topk_preds, topk_probs, df_indet,
                                              geo_index, args.geo_weight, args.geo_sigma)
         g_preds = g_preds or [None] * len(topk_preds)
@@ -1025,13 +1110,15 @@ def identify(args):
     if len(df_ident) > 0:
         print(f"\nRunning inference on {len(df_ident):,} identified specimens...")
         ident_paths = [Path(p) for p in df_ident["abs_path"]]
-        topk_preds, topk_probs, g_preds, g_probs = run_inference(
+        topk_preds, topk_probs, g_preds, g_probs, *f = run_inference(
             base_model, ident_paths, args.image_sz,
             args.batch_size, device,
             geo_coords=_geo_for(df_ident),
             temperature=temperature,
             logit_adjust=logit_adjust,
-            class_counts=class_counts)
+            class_counts=class_counts,
+            return_features=want_novelty)
+        feat_parts.extend(f)
         topk_preds, topk_probs = geo_rerank(topk_preds, topk_probs, df_ident,
                                              geo_index, args.geo_weight, args.geo_sigma)
         g_preds = g_preds or [None] * len(topk_preds)
@@ -1112,6 +1199,10 @@ def identify(args):
               "cannot tell\n        train from held-out. Any accuracy computed over "
               "all rows is inflated.")
 
+    if want_novelty and len(results_df):
+        _add_novelty(results_df, np.concatenate(feat_parts), nameslist, label_level,
+                     checkpoint_path, args.novelty_threshold)
+
     csv_path = output_dir / "predictions.csv"
     results_df.to_csv(csv_path, index=False)
     print(f"\nPredictions saved → {csv_path}")
@@ -1127,6 +1218,55 @@ def identify(args):
             print(f"  Low material    : {n_low:,} (too little plant to identify reliably; "
                   f"see low_material=True — not counted as flagged)")
         print(f"  Mean confidence : {results_df['confidence'].mean():.3f}")
+        if "possible_new" in results_df:
+            ind = results_df["indet"].astype(bool)
+            print(f"  Possibly a taxon not in the model: {int(results_df['possible_new'].sum()):,} "
+                  f"(of which indets: {int((results_df['possible_new'] & ind).sum()):,} "
+                  f"of {int(ind.sum()):,}) — see possible_new / novelty_pct")
+
+
+def _add_novelty(results_df: pd.DataFrame, feats: np.ndarray, nameslist: list[str],
+                 label_level: str, checkpoint_path: Path, threshold: float) -> None:
+    """Add novelty / novelty_pct / possible_new columns in place.
+
+    The reference statistics come from the model's own TRAINING sheets and the
+    percentile scale from its HELD-OUT sheets of trained taxa. Both are present
+    when identify runs over the project's whole specsin; they are then cached
+    beside the checkpoint so a later run over new sheets alone can still score.
+    """
+    cache = checkpoint_path.with_name(checkpoint_path.stem + ".novelty.npz")
+    true_col = {"family": "true_family", "genus": "true_genus"}.get(label_level, "true_species")
+    truth = results_df[true_col].fillna("").astype(str).to_numpy()
+    known = np.isin(truth, nameslist)
+    split = results_df["split"].to_numpy()
+    tr, ho = (split == "train") & known, (split == "held-out") & known
+    stats = None
+    if tr.sum() >= 2 * len(nameslist) and ho.sum() >= 20:
+        stats = fit_novelty(feats[tr], truth[tr])
+        stats["ref"] = np.sort(novelty_scores(feats[ho], stats))
+        try:
+            np.savez(cache, **stats)
+        except OSError as exc:
+            print(f"  [warn] could not cache novelty statistics beside the checkpoint: {exc}")
+        print(f"\n  Novelty: fitted on {int(tr.sum()):,} training sheets, "
+              f"scaled on {int(ho.sum()):,} held-out sheets")
+    elif cache.is_file():
+        stats = dict(np.load(cache))
+        print(f"\n  Novelty: using statistics cached at {cache.name} "
+              f"({int(stats['n_train']):,} training sheets)")
+    else:
+        print("\n  NOTE: no novelty score — it needs the model's training and held-out sheets "
+              "among --sources\n        once (run identify over the project's full specsin), "
+              "after which it is cached.")
+        return
+    score = novelty_scores(feats, stats)
+    pct = np.searchsorted(stats["ref"], score, side="left") / len(stats["ref"])
+    results_df["novelty"] = np.round(score, 2)
+    # Share of held-out sheets of TRAINED taxa that look less novel than this one.
+    results_df["novelty_pct"] = np.round(pct, 4)
+    # Training sheets define the class means, so their own score says nothing.
+    results_df["possible_new"] = ((pct >= threshold) & (split != "train")
+                                  & ~results_df["low_material"].astype(bool))
 
 
 def parse_args():
@@ -1152,6 +1292,14 @@ def parse_args():
                         "softmax). Default: use the value fitted during training and stored in "
                         "the checkpoint (1.0 if none). >1 softens over-confident predictions; "
                         "try 2-4 on an uncalibrated checkpoint to spread probability into the top-5.")
+    p.add_argument("--novelty-threshold", type=float, default=0.9, metavar="PCT",
+                   help="Mark a sheet possible_new (maybe a taxon the model was not trained on) "
+                        "when its embedding is further from every trained class than this share "
+                        "of the model's held-out sheets of trained taxa. 0.9 flags 10%% of sheets "
+                        "of known taxa; on Balsaminaceae that caught about 80%% of sheets of "
+                        "untrained species. Rarely collected trained taxa get flagged too.")
+    p.add_argument("--no-novelty", action="store_true",
+                   help="Skip the novelty score (saves keeping one embedding per sheet in memory).")
     p.add_argument("--no-genus-head", action="store_true",
                    help="Ignore the trained genus head on a hierarchical checkpoint and derive "
                         "pred_genus from the first word of the species prediction (the old "
