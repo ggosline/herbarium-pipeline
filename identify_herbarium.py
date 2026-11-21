@@ -266,6 +266,17 @@ def resolve_checkpoint(path: Path) -> Path:
     return chosen
 
 
+# Extra facts about the checkpoint load_model() last read, kept out of its return
+# tuple because many scripts unpack that tuple.
+CKPT_META: dict = {}
+
+# Default rare-species boost, relative to an unweighted model. On the Ericales
+# order model (909 spp, held-out) -0.5 raised top-1 on species with under 20
+# training sheets from 0.65 to 0.72 and mean per-species accuracy from 0.74 to
+# 0.79, with overall top-1 unchanged (0.885 -> 0.886).
+DEFAULT_RARE_BOOST = -0.5
+
+
 def derive_class_counts(df_all: pd.DataFrame, nameslist: list[str]) -> list[int]:
     """Rebuild the per-class training image counts, aligned with nameslist.
 
@@ -421,6 +432,9 @@ def load_model(checkpoint_path: Path, nameslist: list[str], image_sz: int):
     # Training images per class, aligned with nameslist (empty for older
     # checkpoints). Used by --logit-adjust to undo class weighting post-hoc.
     class_counts = list(ckpt.get("class_counts") or [])
+    # Class-weight exponent the run trained with (None on checkpoints that predate
+    # it being saved). main() reads this to resolve the default --logit-adjust.
+    CKPT_META["class_weight_beta"] = ckpt.get("class_weight_beta")
     if class_counts and len(class_counts) != num_classes:
         print(f"  [warn] class_counts length {len(class_counts)} != {num_classes} classes "
               f"— ignoring (cannot align for logit adjustment)")
@@ -846,7 +860,22 @@ def identify(args):
     # Cancel the class weighting the model was trained with (see run_inference).
     # class_counts may be empty on checkpoints predating their being embedded —
     # they are re-derived from specsin below, once df_all is loaded.
-    logit_adjust = float(args.logit_adjust or 0.0)
+    # Default (flag not given): cancel the trained weighting (tau = beta) and add
+    # the standard rare-species boost. Old checkpoints do not record beta, so the
+    # right tau is unknown and the model is left as trained.
+    if args.logit_adjust is None:
+        beta = CKPT_META.get("class_weight_beta")
+        if beta is None:
+            logit_adjust = 0.0
+            print("  Logit adjustment: checkpoint does not record its class weighting — "
+                  "leaving the model as trained (pass --logit-adjust to set it).")
+        else:
+            logit_adjust = float(beta) + DEFAULT_RARE_BOOST
+            print(f"  Logit adjustment: default tau = {logit_adjust:+.2f} "
+                  f"(trained beta {float(beta):g} {DEFAULT_RARE_BOOST:+g} rare-species boost; "
+                  f"--logit-adjust 0 turns it off)")
+    else:
+        logit_adjust = float(args.logit_adjust)
 
     # Tell the end user which taxa the model can't predict (dropped as too
     # sparse at train time). Write a sidecar into the review dir so the webui /
@@ -937,7 +966,7 @@ def identify(args):
         logit_adjust = 0.0
     elif logit_adjust:
         lo, hi = min(class_counts), max(class_counts)
-        print(f"  Logit adjustment tau={logit_adjust}: rebalancing toward the true class prior "
+        print(f"  Logit adjustment tau={logit_adjust}: shifting along the common/rare axis "
               f"(class sizes {lo}–{hi}; up to "
               f"{logit_adjust * math.log(max(hi, 1) / max(lo, 1)):.1f} logits of correction)")
 
@@ -1306,8 +1335,11 @@ def parse_args():
                         "behaviour). The genus head is normally more accurate at genus, since "
                         "it is trained for it directly and doesn't have to get the species right "
                         "first — 93%% vs ~88%% on Rubiaceae.")
-    p.add_argument("--logit-adjust", type=float, default=0.0, metavar="TAU",
-                   help="Shift predictions along the common/rare axis by adding "
+    p.add_argument("--logit-adjust", type=float, default=None, metavar="TAU",
+                   help="Default: the model's trained --class-weight-beta minus 0.5, i.e. cancel "
+                        "any training weighting and add a moderate rare-species boost "
+                        "(0 for checkpoints that do not record beta). "
+                        "Shift predictions along the common/rare axis by adding "
                         "TAU*log(class_count) to each logit. Two-way dial: "
                         "TAU > 0 favours commoner taxa — set it to the --class-weight-beta the "
                         "model was trained with to cancel that weighting exactly (use 1.0 for "

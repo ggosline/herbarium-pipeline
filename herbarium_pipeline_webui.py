@@ -1599,7 +1599,7 @@ def _build_identify(tr_model=None) -> tuple:
                            "500 km suits most plant families; use 200–300 for highly localised taxa.").props("max-width=320px")
             with ui.row().classes("items-center gap-1"):
                 ui.label("Common/rare bias (tau):").classes("text-sm")
-                id_logit_adjust = (ui.input(value="0.0").classes("w-20").props("dense outlined")
+                id_logit_adjust = (ui.input(value="", placeholder="auto").classes("w-20").props("dense outlined")
                                    .bind_value(gs, "id_logit_adjust"))
                 ui.tooltip("Two-way dial, applied without retraining. "
                            "POSITIVE favours commoner taxa: set it to the 'Rare-class boost (beta)' "
@@ -1609,7 +1609,9 @@ def _build_identify(tr_model=None) -> tuple:
                            "NEGATIVE favours rarer taxa: this is the cheap way to get a rare-class "
                            "boost — train with beta 0, then try -0.25 or -0.5 here and compare, "
                            "instead of paying for a retrain per guess. "
-                           "0 = leave the model as trained.").props("max-width=360px")
+                           "0 = leave the model as trained. "
+                           "BLANK (default) = cancel the trained beta and add a -0.5 "
+                           "rare-species boost.").props("max-width=360px")
 
     ui.button("Run Identify", icon="manage_search",
               on_click=lambda: _run_step_mode_aware(
