@@ -124,6 +124,88 @@ def _host_semaphore(host: str) -> threading.Semaphore:
         return sem
 
 
+# ── Per-host pacing ────────────────────────────────────────────────────────
+# The concurrency cap alone is not politeness: two connections to a fast host
+# still pulled ~2.6 images/s from medialib.naturalis.nl, which answered with
+# 403 for everything after ~390 images. Space the *starts* of requests to any
+# one host by a random 1–2 s instead. Hosts are still fetched in parallel (and
+# main() interleaves them), so the cost is bounded by the largest single host,
+# not by the size of the download. --per-host-delay 0 turns pacing off.
+PER_HOST_DELAY: tuple[float, float] = (1.0, 2.0)
+_host_next: dict[str, float] = {}   # host -> earliest time of its next request
+
+
+def _host_pace(host: str) -> None:
+    """Sleep until this host's next request slot. Slots are handed out under
+    the lock, so concurrent workers queue up one gap apart instead of all
+    waking together."""
+    lo, hi = PER_HOST_DELAY
+    if hi <= 0 or not host:
+        return
+    with _host_lock:
+        now = time.time()
+        slot = max(now, _host_next.get(host, 0.0))
+        _host_next[host] = slot + random.uniform(lo, hi)
+    if slot > now:
+        time.sleep(slot - now)
+
+
+# ── Rate-limit refusals ────────────────────────────────────────────────────
+# A 403 on a host that has already served images is usually one restricted
+# image — but a run of them, or any 429, is the host telling us to slow down.
+# Before this, such a host was never backed off (403 counted as a dead link,
+# and one earlier success exonerated the host for good), so a rate-limited
+# provider was sent thousands more requests, which also keeps a block alive.
+# Now: _RATE_REFUSALS refusals in a row put the host in cooldown (Retry-After
+# if the server sent one), each further cooldown doubles, and after
+# _RATE_GIVE_UP cooldowns with no image served in between the host is skipped
+# for the rest of the run and reported, so its records can be retried later.
+_RATE_REFUSALS = 5
+_RATE_COOLDOWN_BASE = 300.0
+_RATE_GIVE_UP = 4
+_host_refusals: dict[str, int] = {}       # consecutive 403/429 since last success
+_host_rate_cycles: dict[str, int] = {}    # cooldowns since last success
+_host_rate_limited: dict[str, int] = {}   # hosts given up on -> cooldowns taken
+
+
+def _note_rate_refusal(host: str, code: int, retry_after: str | None) -> None:
+    if not host:
+        return
+    msg = ""
+    with _host_lock:
+        n = _host_refusals.get(host, 0) + 1
+        _host_refusals[host] = n
+        if (code == 429 or n >= _RATE_REFUSALS) and host not in _host_cooldown:
+            cycles = _host_rate_cycles.get(host, 0) + 1
+            _host_rate_cycles[host] = cycles
+            if cycles > _RATE_GIVE_UP:
+                _host_rate_limited[host] = cycles - 1
+                _host_blocked.setdefault(host, n)
+                msg = (f"  ⨯ {host}: still refusing (HTTP {code}) after "
+                       f"{cycles - 1} back-offs — skipping it for the rest of the "
+                       f"run. Retry its records later, more slowly.")
+            else:
+                back = min(_host_backoff.get(host, 0.0) * 2 or _RATE_COOLDOWN_BASE,
+                           _COOLDOWN_MAX)
+                try:
+                    back = max(back, min(float(retry_after), 6 * 3600.0))
+                except (TypeError, ValueError):
+                    pass
+                _host_backoff[host] = back
+                _host_cooldown[host] = time.time() + back
+                _host_refusals[host] = 0
+                msg = (f"  ⏸ {host}: refusing requests (HTTP {code}) — "
+                       f"backing off {back / 60:.0f} min.")
+    if msg:
+        (tqdm.write if tqdm else print)(msg)
+
+
+def rate_limited_hosts() -> dict[str, int]:
+    """Hosts abandoned this run because they kept refusing after back-offs."""
+    with _host_lock:
+        return dict(_host_rate_limited)
+
+
 def _host_of(url: str) -> str:
     try:
         return urllib.parse.urlparse(url).netloc
@@ -199,6 +281,8 @@ def _note_host(host: str, ok: bool) -> None:
             # us; it can never be blocked as dead afterwards.
             _host_ok.add(host)
             _host_perm_fails.pop(host, None)
+            _host_refusals.pop(host, None)
+            _host_rate_cycles.pop(host, None)
             _host_cooldown.pop(host, None)
             _host_backoff.pop(host, None)
         else:
@@ -537,8 +621,61 @@ def _record_key(rec: dict) -> str:
     return str(rec.get("gbifID") or rec.get("key") or rec.get("catalogNumber") or "")
 
 
+def herbarium_of(rec: dict) -> str:
+    """The herbarium a record belongs to, for balanced sampling: its
+    institutionCode, else the host serving its image."""
+    code = (rec.get("institutionCode") or "").strip().upper()
+    if code:
+        return code
+    urls = get_image_urls(rec)
+    return _host_of(urls[0]) if urls else ""
+
+
+def balanced_sample(recs: list[dict], k: int, taxon: str, seed: int,
+                    group: Callable[[dict], str],
+                    prefer: Callable[[dict], bool] | None = None) -> list[dict]:
+    """Pick ``k`` of ``recs`` spread evenly across ``group`` (the herbarium).
+
+    A plain random draw copies GBIF's own imbalance: a species whose sheets are
+    80% from one herbarium is sampled 80% from it, and the model can then learn
+    the herbarium (mount paper, labels, scanner) in place of the plant — on
+    Diospyros the herbarium was predictable from the image embedding 93% of the
+    time. So take one sheet from each herbarium in turn until the cap is met:
+    small herbaria contribute everything they have, large ones are truncated.
+    It also spreads the downloads across image hosts.
+
+    Deterministic like stable_sample: herbaria are visited in a seeded order and
+    each one's sheets are in a seeded order, so every run picks the same set.
+    Within a herbarium, sheets already on disk (``prefer``) go first, which
+    turns a resume into a skip without changing an unbiased first draw — a
+    partly downloaded selection is always a prefix of each herbarium's order.
+    """
+    if len(recs) <= k:
+        return recs
+    groups: dict[str, list[dict]] = {}
+    for r in sorted(recs, key=_record_key):
+        groups.setdefault(group(r), []).append(r)
+    names = sorted(groups)
+    random.Random(f"{seed}:{taxon}:herbaria").shuffle(names)
+    for g in names:
+        random.Random(f"{seed}:{taxon}:{g}").shuffle(groups[g])
+        if prefer is not None:
+            groups[g].sort(key=lambda r: not prefer(r))   # stable: on-disk first
+    picked: list[dict] = []
+    depth = 0
+    while len(picked) < k:
+        for g in names:
+            if depth < len(groups[g]):
+                picked.append(groups[g][depth])
+                if len(picked) == k:
+                    break
+        depth += 1
+    return picked
+
+
 def stable_sample(recs: list[dict], k: int, taxon: str, seed: int,
-                  prefer: Callable[[dict], bool] | None = None) -> list[dict]:
+                  prefer: Callable[[dict], bool] | None = None,
+                  group: Callable[[dict], str] | None = None) -> list[dict]:
     """Pick ``k`` of ``recs`` — the same ``k`` on every run.
 
     ``random.sample`` was previously called on the unseeded global RNG, so
@@ -559,6 +696,8 @@ def stable_sample(recs: list[dict], k: int, taxon: str, seed: int,
     """
     if len(recs) <= k:
         return recs
+    if group is not None:
+        return balanced_sample(recs, k, taxon, seed, group, prefer)
     ordered = sorted(recs, key=_record_key)
     if prefer is None:
         return random.Random(f"{seed}:{taxon}").sample(ordered, k)
@@ -659,6 +798,7 @@ def _fetch_bytes(url: str, retries: int = IMG_RETRIES) -> bytes | None:
             # Hold the per-host slot only for the connection itself. The retry
             # sleeps below sit outside it, so a backing-off worker never parks
             # on a slot another host's URL could be using.
+            _host_pace(host)
             with sem:
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
                     data = resp.read()
@@ -675,6 +815,11 @@ def _fetch_bytes(url: str, retries: int = IMG_RETRIES) -> bytes | None:
             _note_host(host, True)   # a real response — host is healthy
             return data
         except urllib.error.HTTPError as exc:
+            if exc.code == 429 or (exc.code == 403 and host in _host_ok):
+                # The host has served us before and is now refusing: treat as
+                # a rate limit. No retry — asking again at once is the problem.
+                _note_rate_refusal(host, exc.code, exc.headers.get("Retry-After"))
+                return None
             if exc.code in (400, 403, 404, 410, 501):
                 # Permanent for this image. Normally a dead link and no signal
                 # about the host — but a host that only ever refuses, and has
@@ -1013,7 +1158,7 @@ def request_gbif_download(
 # ---------------------------------------------------------------------------
 
 def main() -> None:
-    global PER_HOST_CONCURRENCY
+    global PER_HOST_CONCURRENCY, PER_HOST_DELAY
     parser = argparse.ArgumentParser(
         description="Download GBIF herbarium images and build a specsin CSV.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1063,6 +1208,13 @@ def main() -> None:
                              "resumed download picks the SAME specimens and "
                              "skips what's already on disk. Change it only to "
                              "deliberately draw a different sample.")
+    parser.add_argument("--no-balance-herbaria", action="store_true",
+                        help="With --max-per-species/genus/family, draw each "
+                             "capped taxon's sample purely at random. By default "
+                             "the sample is spread evenly across herbaria "
+                             "(institutionCode): one sheet from each in turn "
+                             "until the cap is met, so no single herbarium "
+                             "dominates a species.")
     parser.add_argument("--per-host-workers", type=int,
                         default=PER_HOST_CONCURRENCY, metavar="N",
                         help=f"Max concurrent requests to any single image host "
@@ -1070,6 +1222,13 @@ def main() -> None:
                              f"global pool; without this cap every worker can "
                              f"pile onto one provider and get the machine "
                              f"firewalled. 0 disables the cap.")
+    parser.add_argument("--per-host-delay", type=float, nargs="+",
+                        default=list(PER_HOST_DELAY), metavar="SEC",
+                        help="Gap between the starts of successive requests to "
+                             "any single image host, in seconds: one value, or "
+                             "MIN MAX for a random gap (default: 1 2). Different "
+                             "hosts are still fetched in parallel. 0 disables "
+                             "pacing.")
     parser.add_argument("--max-size", type=int, default=0, metavar="PX",
                         help="Resize so the longer side <= PX using PIL (default: disabled). "
                              "Prefer a separate DALI post-processing pass for bulk resizing.")
@@ -1222,6 +1381,8 @@ def main() -> None:
     # Bias every cap toward specimens already downloaded, so a resumed run
     # skips them instead of drawing a fresh sample it has to fetch.
     have_local = local_image_predicate(out_dir)
+    # Spread each capped taxon across herbaria rather than copying GBIF's mix.
+    by_herb = None if args.no_balance_herbaria else herbarium_of
 
     if args.max_per_species and args.max_per_species > 0:
         by_species: dict[str, list] = {}
@@ -1231,7 +1392,7 @@ def main() -> None:
         records = []
         for sp, recs in by_species.items():
             records.extend(stable_sample(recs, args.max_per_species, sp,
-                                         args.sample_seed, prefer=have_local))
+                                         args.sample_seed, prefer=have_local, group=by_herb))
         print(f"After per-species cap ({args.max_per_species}): {len(records)} records "
               f"across {len(by_species)} species/taxa")
 
@@ -1243,7 +1404,7 @@ def main() -> None:
         records = []
         for g, recs in by_genus.items():
             records.extend(stable_sample(recs, args.max_per_genus, g,
-                                         args.sample_seed, prefer=have_local))
+                                         args.sample_seed, prefer=have_local, group=by_herb))
         print(f"After per-genus cap ({args.max_per_genus}): {len(records)} records "
               f"across {len(by_genus)} genera")
 
@@ -1272,7 +1433,7 @@ def main() -> None:
                 for g in sorted(by_gen):
                     if len(selected) < cap:
                         pick = stable_sample(by_gen[g], 1, f"{fam}/{g}",
-                                             args.sample_seed, prefer=have_local)[0]
+                                             args.sample_seed, prefer=have_local, group=by_herb)[0]
                         selected.append(pick)
                         selected_keys.add(pick.get("key", ""))
 
@@ -1283,7 +1444,7 @@ def main() -> None:
                     if pool:
                         selected.extend(stable_sample(
                             pool, min(needed, len(pool)), f"{fam}/fill",
-                            args.sample_seed, prefer=have_local))
+                            args.sample_seed, prefer=have_local, group=by_herb))
 
                 records.extend(selected)
         print(f"After per-family cap ({args.max_per_family}): {len(records)} records "
@@ -1308,8 +1469,12 @@ def main() -> None:
     else:
         PER_HOST_CONCURRENCY = args.workers  # cap disabled — no limit below the pool
 
+    d = [max(0.0, x) for x in args.per_host_delay[:2]]
+    PER_HOST_DELAY = (min(d), max(d))
+    pace = (f"{PER_HOST_DELAY[0]:g}–{PER_HOST_DELAY[1]:g} s between requests per host"
+            if PER_HOST_DELAY[1] > 0 else "no per-host delay")
     print(f"\nProcessing {total} records with {args.workers} workers "
-          f"(max {PER_HOST_CONCURRENCY} concurrent per host)...")
+          f"(max {PER_HOST_CONCURRENCY} concurrent per host, {pace})...")
     print(f"Output directory: {out_dir}\n")
 
     newly_downloaded = failed = species_updated = 0
@@ -1323,6 +1488,20 @@ def main() -> None:
     # crash left the images on disk with no updated specsin.
     _SPECSIN_SAVE_INTERVAL = 30.0   # seconds
     last_save = time.time()
+
+    # Interleave hosts. A DwC-A lists records dataset by dataset, so in file
+    # order every worker queues on the same host's pacing gap and the whole
+    # download runs at one host's rate. Round-robin across hosts keeps the
+    # workers on different providers for as long as there are several left.
+    if PER_HOST_DELAY[1] > 0:
+        seen: Counter = Counter()
+        keyed = []
+        for i, r in enumerate(records):
+            u = get_image_urls(r)
+            h = _host_of(u[0]) if u else ""
+            keyed.append((seen[h], i, r))
+            seen[h] += 1
+        records = [r for _, _, r in sorted(keyed, key=lambda t: t[:2])]
 
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         futures = {pool.submit(process_record, r, out_dir, max_size, iiif_size): r for r in records}
@@ -1387,7 +1566,15 @@ def main() -> None:
         f"{failed} failures, {species_updated} species name(s) updated."
     )
 
-    dead = blocked_hosts()
+    limited = rate_limited_hosts()
+    if limited:
+        print("\nHosts that kept refusing after back-offs (rate limit — skipped):")
+        for host, n in sorted(limited.items()):
+            print(f"  {host:44s} gave up after {n} back-offs")
+        print("  Their remaining specimens are marked hasfile=False. Re-run later "
+              "with a larger --per-host-delay; do not route around the block.")
+
+    dead = {h: n for h, n in blocked_hosts().items() if h not in limited}
     if dead:
         print("\nHosts abandoned this run (refused everything, served nothing):")
         for host, n in sorted(dead.items(), key=lambda kv: -kv[1]):
