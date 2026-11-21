@@ -204,8 +204,33 @@ class HerbariumData:
         keep_cols = {"fname", "species"}
         coord_cols = {"decimalLatitude", "decimalLongitude"}
         frames = []
+        # A source whose image directory is a pack_shards.py output (it holds
+        # pack_info.json) is read from its tar shards instead of loose files. Its
+        # manifest.csv stands in for specsin, so every filter, cap and split below
+        # applies unchanged; the manifest's `id` column (the number stored in each
+        # sample's .id member) is what ties a selected row back to its shard sample.
+        self.pack_dir: Path | None = None
+        self.pack_info: dict = {}
+        is_pack = [(Path(d) / "pack_info.json").exists() for _, d in sources]
+        if any(is_pack):
+            if len(sources) > 1:
+                raise ValueError(
+                    "A shard pack must be the only source: shard samples carry ids that "
+                    "are unique within one pack only, and loose files and shards cannot "
+                    "share one DALI reader. Pack all sources together with "
+                    "pack_shards.py --sources A B C instead.")
+            self.pack_dir = Path(sources[0][1])
+            self.pack_info = json.loads((self.pack_dir / "pack_info.json").read_text())
+            print(f"  Reading shards from {self.pack_dir} ({self.pack_info.get('sheets', '?'):,} sheets "
+                  f"in {self.pack_info.get('shards', '?')} shards, max side "
+                  f"{self.pack_info.get('max_side', '?')} px)")
         for specsin_path, img_dir in sources:
             df = pd.read_csv(specsin_path)
+            if self.pack_dir is not None:
+                if "id" not in df.columns:
+                    raise ValueError(f"{specsin_path} has no `id` column — for a shard pack, "
+                                     f"pass its manifest.csv as the CSV")
+                keep_cols = keep_cols | {"id"}
             mask = ~df["indet"].fillna(False).astype(bool) & df["hasfile"].fillna(False).astype(bool)
             for col in ("outlier", "invalid"):
                 if col in df.columns:
@@ -217,7 +242,10 @@ class HerbariumData:
             available |= {"low_material"} & set(df.columns)
             df = df.loc[mask, list(available)].copy()
             df["abs_path"] = df["fname"].apply(lambda f: str(img_dir / f))
-            defects = _scan_images(list(df["abs_path"]), check_headers=check_images)
+            # Shard samples were checked by pack_shards.py, and the path is only a
+            # handle (its name is what the recorded split matches on).
+            defects = ({} if self.pack_dir is not None else
+                       _scan_images(list(df["abs_path"]), check_headers=check_images))
             if defects:
                 bad = df["abs_path"].isin(defects)
                 n_missing = sum(1 for r in defects.values() if r == "missing")
@@ -457,6 +485,13 @@ class HerbariumData:
         self.valid_files  = list(df_valid["abs_path"])
         self.train_labels = [self.namesdict[n] for n in df_train[index_col]]
         self.valid_labels = [self.namesdict[n] for n in df_valid[index_col]]
+        # Shard sample ids, aligned with *_files (shard packs only).
+        self.train_ids: list[int] = []
+        self.valid_ids: list[int] = []
+        self.test_ids: list[int] = []
+        if self.pack_dir is not None:
+            self.train_ids = [int(i) for i in df_train["id"]]
+            self.valid_ids = [int(i) for i in df_valid["id"]]
 
         # Per-class image counts aligned with nameslist. Embedded in every
         # checkpoint so identify can undo the training-time class weighting
@@ -481,6 +516,8 @@ class HerbariumData:
             self.test_files  = list(df_test["abs_path"])
             self.test_labels = [self.namesdict[n] for n in df_test[index_col]]
             self.test_coords = _encode_coords(df_test)
+            if self.pack_dir is not None:
+                self.test_ids = [int(i) for i in df_test["id"]]
 
         # Store per-category counts for downstream logging
         self.species_counts = dict(combined["species"].value_counts().sort_index())
@@ -507,17 +544,32 @@ class HerbariumData:
 @pipeline_def(enable_conditionals=True)
 def create_dali_pipeline(files, labels, crop, size, shard_id, num_shards,
                          file_root="", dali_cpu=False, is_training=True,
-                         use_mmap=False, scale_jitter=1.0, random_crop=False):
-    images, labels = fn.readers.file(
-        files=files, labels=labels, file_root=file_root,
-        shard_id=shard_id, num_shards=num_shards,
-        pad_last_batch=True, name="Reader",
-        # mmap is faster on local NVMe / tmpfs but fails on some network FS
-        # (MooseFS, NFS without locking). Default off; set use_mmap=True after
-        # staging images to local storage.
-        dont_use_mmap=not use_mmap,
-        random_shuffle=is_training, # stagger I/O between ranks; also improves generalisation
-    )
+                         use_mmap=False, scale_jitter=1.0, random_crop=False,
+                         wds=None):
+    if wds is not None:
+        # Shard pack: wds = (tar paths, index paths). The index files list only
+        # this split's samples (see LitHerbarium._wds_index), so the reader reads
+        # exactly those. The second output is each sample's manifest id, which
+        # _step() maps to a label or row index.
+        images, labels = fn.readers.webdataset(
+            paths=wds[0], index_paths=wds[1], ext=["jpg", "id"],
+            dtypes=[types.UINT8, types.INT64],
+            shard_id=shard_id, num_shards=num_shards,
+            pad_last_batch=True, name="Reader",
+            dont_use_mmap=not use_mmap,
+            random_shuffle=is_training,
+        )
+    else:
+        images, labels = fn.readers.file(
+            files=files, labels=labels, file_root=file_root,
+            shard_id=shard_id, num_shards=num_shards,
+            pad_last_batch=True, name="Reader",
+            # mmap is faster on local NVMe / tmpfs but fails on some network FS
+            # (MooseFS, NFS without locking). Default off; set use_mmap=True after
+            # staging images to local storage.
+            dont_use_mmap=not use_mmap,
+            random_shuffle=is_training, # stagger I/O between ranks; also improves generalisation
+        )
     dali_device  = "cpu" if dali_cpu else "gpu"
     decoder_device = "cpu" if dali_cpu else "mixed"
     pw = size if decoder_device == "mixed" else 0
@@ -969,6 +1021,71 @@ class LitHerbarium(pl.LightningModule):
         """Print with rank prefix and immediate flush so it appears in the webui log."""
         print(f"[rank {self.global_rank}] {msg}", flush=True)
 
+    def _pack_lines(self) -> dict:
+        """manifest id → (shard name, its line in the shard's .idx), read once per run.
+
+        pack_shards.py writes samples in id order, so a shard's index lines pair
+        with its manifest rows sorted by id. The sample key in each line is checked
+        against the manifest, so a manifest that does not belong to these shards
+        fails here instead of training on mismatched labels.
+        """
+        if getattr(self, "_pack_lines_cache", None) is not None:
+            return self._pack_lines_cache
+        pack = self.data.pack_dir
+        man = pd.read_csv(pack / "manifest.csv", usecols=["id", "key", "shard"],
+                          dtype={"id": "int64", "key": str, "shard": str})
+        lines = {}
+        for shard, rows in man.sort_values("id").groupby("shard", sort=True):
+            idx = (pack / shard).with_suffix(".idx").read_text().splitlines()[1:]
+            if len(idx) != len(rows):
+                raise ValueError(f"{pack / shard}: index has {len(idx)} samples, manifest "
+                                 f"{len(rows)} — re-run pack_shards.py")
+            for sid, key, ln in zip(rows["id"], rows["key"], idx):
+                if f" {key}.jpg" not in ln:
+                    raise ValueError(f"{pack / shard}: sample {key} is not where manifest.csv "
+                                     f"puts it — the manifest does not match these shards")
+                lines[int(sid)] = (shard, ln)
+        self._pack_lines_cache = lines
+        return lines
+
+    def _wds_index(self, split: str, ids: list, values: list, shuffle_seed: int | None = None):
+        """Write .idx files listing only this split's samples; return (tars, indexes).
+
+        DALI's webdataset reader reads exactly the samples its index files list, so
+        one pack serves every split, cap and filter without copying a shard. Also
+        stores the manifest id → value lookup _step() applies (value is the class
+        label, or the row index when batches are indexed by sample).
+        """
+        lines = self._pack_lines()
+        missing = [i for i in ids if i not in lines]
+        if missing:
+            raise ValueError(f"{len(missing)} {split} rows have ids not in the pack "
+                             f"(e.g. {missing[:3]})")
+        by_shard: dict[str, list] = {}
+        for i in sorted(ids):
+            shard, ln = lines[i]
+            by_shard.setdefault(shard, []).append(ln)
+        out = Path(self.config["output_dir"]) / "wds_index" / f"rank{self.global_rank}" / split
+        out.mkdir(parents=True, exist_ok=True)
+        for f in out.glob("*.idx"):
+            f.unlink()
+        shards = sorted(by_shard)
+        if shuffle_seed is not None:
+            # The reader only shuffles within a buffer, so also vary which shards
+            # sit next to each other. Same seed on every rank: DDP ranks must see
+            # the same list to split it between them.
+            shards = [shards[j] for j in np.random.default_rng(shuffle_seed).permutation(len(shards))]
+        tars, idxs = [], []
+        for shard in shards:
+            p = out / Path(shard).with_suffix(".idx").name
+            p.write_text(f"v1.2 {len(by_shard[shard])}\n" + "\n".join(by_shard[shard]) + "\n")
+            tars.append(str(self.data.pack_dir / shard))
+            idxs.append(str(p))
+        lut = torch.full((max(lines) + 1,), -1, dtype=torch.long)
+        lut[torch.tensor(ids, dtype=torch.long)] = torch.tensor(values, dtype=torch.long)
+        self._wds_map[split] = lut
+        return tars, idxs
+
     def setup(self, stage=None):
         # Always rebuild DALI pipelines — stale pipelines from a previous Trainer
         # (or process) will deadlock in DDP.
@@ -1014,6 +1131,19 @@ class LitHerbarium(pl.LightningModule):
             train_dali_labels = self.data.train_labels[:keep]
             valid_dali_labels = self.data.valid_labels
 
+        # Shard pack: per-split index files, and the id → label/row map _step() uses.
+        wds_train = wds_valid = wds_test = None
+        self._wds_map = {}
+        if getattr(self.data, "pack_dir", None) is not None:
+            wds_train = self._wds_index("train", self.data.train_ids[:keep],
+                                        train_dali_labels, shuffle_seed=int(cfg.get("seed", 42)))
+            wds_valid = self._wds_index("valid", self.data.valid_ids, valid_dali_labels)
+            if self.data.test_files:
+                wds_test = self._wds_index(
+                    "test", self.data.test_ids,
+                    list(range(len(self.data.test_files))) if self._index_batches
+                    else self.data.test_labels)
+
         prefetch = max(1, int(cfg.get("prefetch_queue", 2)))
         use_mmap = bool(cfg.get("use_mmap", False))
         # DALI defaults to seed=-1, i.e. a fresh random seed per process: without
@@ -1028,7 +1158,7 @@ class LitHerbarium(pl.LightningModule):
                 batch_size=batch, num_threads=cfg["num_workers"],
                 device_id=self.local_rank, shard_id=self.global_rank,
                 num_shards=world, file_root=self.data.imagepath,
-                files=train_files, labels=train_dali_labels,
+                files=train_files, labels=train_dali_labels, wds=wds_train,
                 crop=sz, size=sz, dali_cpu=False, is_training=True,
                 use_mmap=use_mmap, seed=dali_seed,
                 scale_jitter=float(cfg.get("aug_scale_jitter", 1.0)),
@@ -1047,7 +1177,7 @@ class LitHerbarium(pl.LightningModule):
                 batch_size=batch, num_threads=cfg["num_workers"],
                 device_id=self.local_rank, shard_id=self.global_rank,
                 num_shards=world, file_root=self.data.imagepath,
-                files=self.data.valid_files, labels=valid_dali_labels,
+                files=self.data.valid_files, labels=valid_dali_labels, wds=wds_valid,
                 crop=sz, size=sz, dali_cpu=False, is_training=False,
                 use_mmap=use_mmap, seed=dali_seed,
                 prefetch_queue_depth=prefetch,
@@ -1078,7 +1208,7 @@ class LitHerbarium(pl.LightningModule):
                     batch_size=batch, num_threads=cfg["num_workers"],
                     device_id=self.local_rank, shard_id=self.global_rank,
                     num_shards=world, file_root=self.data.imagepath,
-                    files=self.data.test_files, labels=test_dali_labels,
+                    files=self.data.test_files, labels=test_dali_labels, wds=wds_test,
                     crop=sz, size=sz, dali_cpu=False, is_training=False,
                     use_mmap=use_mmap, seed=dali_seed,
                     prefetch_queue_depth=prefetch,
@@ -1165,6 +1295,13 @@ class LitHerbarium(pl.LightningModule):
         image = batch[0]["data"]
         raw   = batch[0]["label"].squeeze(-1).long()
         idx   = None
+        lut = getattr(self, "_wds_map", {}).get(split)
+        if lut is not None:
+            # Shard pack: DALI returns each sample's manifest id; translate it to
+            # what the file reader would have returned (class label or row index).
+            if lut.device != raw.device:
+                lut = self._wds_map[split] = lut.to(raw.device)
+            raw = lut[raw]
         if self._index_batches:
             # Buffers are named <split>_labels_t / <split>_coords_t. The coords
             # lookup stays behind use_location: those buffers are only registered
@@ -1591,6 +1728,12 @@ def train(config: dict):
         exclude_low_material=config.get("exclude_low_material", False),
     )
     config["num_classes"] = data.num_classes
+    if data.pack_dir is not None:
+        need = int(config.get("image_sz", 0) or 0)
+        packed = int(data.pack_info.get("max_side", 0) or 0)
+        if packed and need > packed:
+            print(f"  [warn] the pack stores sheets at {packed} px but training asks for {need} px: "
+                  f"they will be upscaled. Re-pack with pack_shards.py --max-side {need} or more.")
 
     # Sidecar listing every file dropped as unusable, so a bad download can be
     # re-fetched (or marked hasfile=False) instead of being rediscovered by the
@@ -2200,7 +2343,9 @@ DEFAULT_CONFIG = dict(
 def parse_args():
     p = argparse.ArgumentParser(description="Train herbarium image classifier.")
     p.add_argument("--sources", nargs="+", required=True, metavar="CSV:DIR",
-                   help="Source pairs: specsin.csv:images_dir/  (repeat for multiple)")
+                   help="Source pairs: specsin.csv:images_dir/  (repeat for multiple). A shard pack "
+                        "from pack_shards.py is given as pack/manifest.csv:pack/ and must be the "
+                        "only source")
     p.add_argument("--output-dir", required=True, metavar="DIR")
     p.add_argument("--model", default=DEFAULT_CONFIG["model_name"], metavar="TIMM_MODEL")
     p.add_argument("--image-sz", type=int, default=DEFAULT_CONFIG["image_sz"])
