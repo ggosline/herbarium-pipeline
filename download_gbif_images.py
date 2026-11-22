@@ -111,6 +111,7 @@ _host_backoff: dict[str, float] = {}    # host -> current cooldown length
 # Bound the semaphore table: hosts are drawn from GBIF media URLs, so the key
 # space is small (tens), but a bad DwC-A could in principle blow it up.
 PER_HOST_CONCURRENCY = 4
+HOST_CONCURRENCY: dict[str, int] = {}   # per-host overrides (--host-workers), e.g. a CDN
 _host_sems: dict[str, threading.Semaphore] = {}
 
 
@@ -119,7 +120,7 @@ def _host_semaphore(host: str) -> threading.Semaphore:
     with _host_lock:
         sem = _host_sems.get(host)
         if sem is None:
-            sem = threading.Semaphore(PER_HOST_CONCURRENCY)
+            sem = threading.Semaphore(HOST_CONCURRENCY.get(host.lower(), PER_HOST_CONCURRENCY))
             _host_sems[host] = sem
         return sem
 
@@ -132,6 +133,10 @@ def _host_semaphore(host: str) -> threading.Semaphore:
 # main() interleaves them), so the cost is bounded by the largest single host,
 # not by the size of the download. --per-host-delay 0 turns pacing off.
 PER_HOST_DELAY: tuple[float, float] = (1.0, 2.0)
+# Per-host overrides (--host-delay), for big providers known to take more, e.g.
+# a CDN. Unlisted hosts keep PER_HOST_DELAY. A host that starts refusing is
+# still backed off by the rate-limit handling below, whatever its pace.
+HOST_DELAYS: dict[str, tuple[float, float]] = {}
 _host_next: dict[str, float] = {}   # host -> earliest time of its next request
 
 
@@ -139,7 +144,7 @@ def _host_pace(host: str) -> None:
     """Sleep until this host's next request slot. Slots are handed out under
     the lock, so concurrent workers queue up one gap apart instead of all
     waking together."""
-    lo, hi = PER_HOST_DELAY
+    lo, hi = HOST_DELAYS.get(host.lower(), PER_HOST_DELAY)
     if hi <= 0 or not host:
         return
     with _host_lock:
@@ -1201,7 +1206,9 @@ def main() -> None:
     parser.add_argument("--specsin", type=Path, default=None, metavar="CSV",
                         help="specsin CSV to create/update (default: ./<taxon>_specsin.csv)")
     parser.add_argument("--workers", type=int, default=8,
-                        help="Parallel download threads (default: 8)")
+                        help="Parallel download threads when --per-host-workers "
+                             "is 0 (default: 8). With the per-host cap on, each "
+                             "host gets its own pool of that many threads.")
     parser.add_argument("--sample-seed", type=int, default=0, metavar="N",
                         help="Seed for the --max-per-species/genus/family "
                              "subsampling (default: 0). Fixed by default so a "
@@ -1229,6 +1236,16 @@ def main() -> None:
                              "MIN MAX for a random gap (default: 1 2). Different "
                              "hosts are still fetched in parallel. 0 disables "
                              "pacing.")
+    parser.add_argument("--host-workers", action="append", default=[], metavar="HOST=N",
+                        help="Allow N concurrent requests to one host instead of "
+                             "--per-host-workers, e.g. a CDN serving very large "
+                             "files. Repeat for more hosts.")
+    parser.add_argument("--host-delay", action="append", default=[], metavar="HOST=SEC",
+                        help="Pace one host differently from --per-host-delay: "
+                             "HOST=SEC or HOST=MIN-MAX, e.g. "
+                             "--host-delay images.mobot.org=0.5-1. Repeat for more "
+                             "hosts. Use only for big providers that are known to "
+                             "take it; refusals still trigger the usual back-off.")
     parser.add_argument("--max-size", type=int, default=0, metavar="PX",
                         help="Resize so the longer side <= PX using PIL (default: disabled). "
                              "Prefer a separate DALI post-processing pass for bulk resizing.")
@@ -1471,10 +1488,28 @@ def main() -> None:
 
     d = [max(0.0, x) for x in args.per_host_delay[:2]]
     PER_HOST_DELAY = (min(d), max(d))
+    for spec in args.host_workers:
+        h, sep, v = spec.partition("=")
+        if not sep or not h.strip() or not v.strip().isdigit() or int(v) < 1:
+            parser.error(f"--host-workers {spec!r}: expected HOST=N")
+        HOST_CONCURRENCY[h.strip().lower()] = int(v)
+    for spec in args.host_delay:
+        h, sep, v = spec.partition("=")
+        try:
+            lo_hi = [max(0.0, float(x)) for x in v.split("-")]
+        except ValueError:
+            lo_hi = []
+        if not sep or not h.strip() or not 1 <= len(lo_hi) <= 2:
+            parser.error(f"--host-delay {spec!r}: expected HOST=SEC or HOST=MIN-MAX")
+        HOST_DELAYS[h.strip().lower()] = (min(lo_hi), max(lo_hi))
     pace = (f"{PER_HOST_DELAY[0]:g}–{PER_HOST_DELAY[1]:g} s between requests per host"
             if PER_HOST_DELAY[1] > 0 else "no per-host delay")
     print(f"\nProcessing {total} records with {args.workers} workers "
           f"(max {PER_HOST_CONCURRENCY} concurrent per host, {pace})...")
+    for h, (lo, hi) in sorted(HOST_DELAYS.items()):
+        print(f"  {h}: {lo:g}–{hi:g} s between requests")
+    for h, n in sorted(HOST_CONCURRENCY.items()):
+        print(f"  {h}: up to {n} concurrent requests")
     print(f"Output directory: {out_dir}\n")
 
     newly_downloaded = failed = species_updated = 0
@@ -1491,21 +1526,53 @@ def main() -> None:
 
     # Interleave hosts. A DwC-A lists records dataset by dataset, so in file
     # order every worker queues on the same host's pacing gap and the whole
-    # download runs at one host's rate. Round-robin across hosts keeps the
-    # workers on different providers for as long as there are several left.
+    # download runs at one host's rate. Spread each host's records evenly over
+    # the run instead, ordering by how far through its own host's list a record
+    # is. (A strict round-robin, one record per host per turn, gave a host
+    # holding 19% of the records 1/67 of the turns, so every host crawled at
+    # the pace of the whole rotation, which dead hosts' timeouts set.)
     if PER_HOST_DELAY[1] > 0:
+        hosts = []
+        for r in records:
+            u = get_image_urls(r)
+            hosts.append(_host_of(u[0]) if u else "")
+        per_host = Counter(hosts)
         seen: Counter = Counter()
         keyed = []
-        for i, r in enumerate(records):
-            u = get_image_urls(r)
-            h = _host_of(u[0]) if u else ""
-            keyed.append((seen[h], i, r))
+        for i, (r, h) in enumerate(zip(records, hosts)):
+            keyed.append(((seen[h] + 0.5) / per_host[h], i, r))
             seen[h] += 1
         records = [r for _, _, r in sorted(keyed, key=lambda t: t[:2])]
 
-    with ThreadPoolExecutor(max_workers=args.workers) as pool:
+    # One small pool per image host, sized to that host's connection cap. With
+    # a single shared pool, a worker that picks up a record for a busy host
+    # waits for that host's slot, so slow and dead hosts gradually park most
+    # of the workers and fast hosts sit idle with free slots. Separate pools
+    # keep each host at its own pace; per-host limits and pacing are unchanged.
+    # --workers sizes the shared pool used only when the per-host cap is off.
+    pools: list[ThreadPoolExecutor] = []
+    futures = {}
+    if args.per_host_workers and args.per_host_workers > 0:
+        by_host: dict[str, list[dict]] = {}
+        for r in records:
+            u = get_image_urls(r)
+            by_host.setdefault(_host_of(u[0]) if u else "", []).append(r)
+        n_threads = 0
+        for h, recs in by_host.items():
+            n = min(len(recs), HOST_CONCURRENCY.get(h.lower(), PER_HOST_CONCURRENCY))
+            pool = ThreadPoolExecutor(max_workers=n, thread_name_prefix=h or "nohost")
+            pools.append(pool)
+            n_threads += n
+            for r in recs:
+                futures[pool.submit(process_record, r, out_dir, max_size, iiif_size)] = r
+        print(f"{len(by_host)} hosts, {n_threads} download threads "
+              f"(one pool per host)\n")
+    else:
+        pool = ThreadPoolExecutor(max_workers=args.workers)
+        pools.append(pool)
         futures = {pool.submit(process_record, r, out_dir, max_size, iiif_size): r for r in records}
 
+    try:
         if tqdm is not None:
             # mininterval/miniters throttle the refresh rate. Without these,
             # tqdm emits a refresh for every postfix update / write, which
@@ -1560,6 +1627,9 @@ def main() -> None:
             if time.time() - last_save >= _SPECSIN_SAVE_INTERVAL:
                 save_specsin(specsin_path, updated)
                 last_save = time.time()
+    finally:
+        for pool in pools:
+            pool.shutdown(wait=True, cancel_futures=True)
 
     print(
         f"\nDone — {newly_downloaded} new images downloaded, "
