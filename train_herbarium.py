@@ -25,6 +25,7 @@ _print = _sys.stderr.write  # stderr is unbuffered; visible before torch swallow
 import argparse
 import json
 import math
+import re
 import os
 import sys
 from collections import Counter
@@ -1598,6 +1599,26 @@ def _align_compile_prefix(live: dict, state_dict: dict) -> dict:
     return state_dict
 
 
+def _align_backbone_prefix(live: dict, state_dict: dict) -> dict:
+    """Rename a checkpoint's backbone keys to the container the live model uses.
+
+    The backbone lives under `model.model.` in a flat model without location
+    and under `model.backbone.` in a hierarchical or location model (either may
+    carry torch.compile's `_orig_mod.`). Starting one kind of run from the other
+    kind's checkpoint (--init-from: a flat all-families model into a
+    hierarchical order model) otherwise matches no backbone key at all. Only
+    for --init-from, after the heads are dropped: a flat model's classifier is
+    `model.model.head`, which must not land in the backbone.
+    """
+    pat = re.compile(r"^model\.(_orig_mod\.)?(model|backbone)\.")
+    want = next((m.group(2) for m in map(pat.match, live) if m), None)
+    have = next((m.group(2) for m in map(pat.match, state_dict) if m), None)
+    if want is None or have is None or want == have:
+        return state_dict
+    print(f"  checkpoint backbone is under model.{have}., this model's under model.{want}.: renaming")
+    return {pat.sub(lambda m: f"model.{m.group(1) or ''}{want}.", k): v for k, v in state_dict.items()}
+
+
 def _load_compatible_state_dict(module, state_dict: dict) -> None:
     """load_state_dict(..., strict=False), but also drop any key whose shape
     doesn't match the live module.
@@ -1890,6 +1911,7 @@ def train(config: dict):
             init_sd = {k: v for k, v in init_ckpt["state_dict"].items()
                        if not any(part == "head" or part.startswith(("head_", "geo_mlp"))
                                   for part in k.split("."))}
+            init_sd = _align_backbone_prefix(lit.state_dict(), init_sd)
             _load_compatible_state_dict(lit, init_sd)
         del init_ckpt
 
