@@ -17,8 +17,12 @@ that the training script used.
 
 from __future__ import annotations
 
+import html as _html
 import json
+import math
 import os
+import struct
+import time
 from collections import OrderedDict
 from typing import Any
 
@@ -29,8 +33,13 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from huggingface_hub import HfApi, hf_hub_download
-from PIL import Image
+from PIL import Image, ImageOps
 from torchvision import transforms
+
+try:
+    import onnxruntime as ort
+except Exception:
+    ort = None
 
 # ZeroGPU support is optional. The `spaces` lib only has a working runtime
 # on Spaces with ZeroGPU hardware (HF Pro). On a free CPU Space, importing
@@ -98,13 +107,24 @@ def _describe(cfg: dict[str, Any]) -> str:
     return f"Backbone `{cfg.get('model_name', '?')}`{suffix}."
 
 
-def discover_models() -> dict[str, dict[str, Any]]:
-    """Scan the Hub for this project's published models.
+# Fast ONNX INT4-W4 + Per-Family RMD multi-rank packs (identical to the offline Android app!)
+ONNX_PACK_MODELS: dict[str, dict[str, Any]] = {
+    "Africa — MegaFlora 3-Divisions (7,086 spp · 831 gen · 72 fam · RMD Novelty)": {
+        "backend": "onnx_pack",
+        "repo": "ggosline/herbarium-field-id-packs",
+        "subdir": "megaflora_v1",
+        "description": (
+            "Lossless 4-bit DINOv3 ViT-L (640 px) + Per-Family Calibrated RMD Novelty covering "
+            "Tropical African Ericales, Gentianales, Sapindales, Orchidaceae, and Ferns & Gymnosperms "
+            "(7,086 species, 831 genera, 72 families; 1.7% false-alarm rate across 58,805 held-out sheets)."
+        ),
+    },
+}
 
-    Returns {display_name: {repo, description, **config}}. Falls back to
-    FALLBACK_MODELS when nothing is found so the UI is never empty.
-    """
-    out: dict[str, dict[str, Any]] = {}
+
+def discover_models() -> dict[str, dict[str, Any]]:
+    """Scan the Hub for this project's published models and prepend verified ONNX RMD packs."""
+    discovered: dict[str, dict[str, Any]] = {}
     try:
         repos = list(HfApi().list_models(author=HF_AUTHOR, filter=PIPELINE_TAG))
     except Exception as e:  # network / auth issues shouldn't crash the Space
@@ -118,12 +138,18 @@ def discover_models() -> dict[str, dict[str, Any]]:
             print(f"[discover] skipping {r.id}: no usable config.json ({e})")
             continue
         name = cfg.get("display_name") or r.id.split("/")[-1]
-        out[name] = {"repo": r.id, "description": _describe(cfg), **cfg}
-    if not out:
+        discovered[name] = {"backend": "pytorch", "repo": r.id, "description": _describe(cfg), **cfg}
+
+    out: dict[str, dict[str, Any]] = {}
+    if ort is not None:
+        out.update(ONNX_PACK_MODELS)
+    if discovered:
+        out.update(dict(sorted(discovered.items())))
+    elif not out:
         print("[discover] no models found on the Hub — using fallback registry")
-        return dict(FALLBACK_MODELS)
+        out.update(FALLBACK_MODELS)
     print(f"[discover] found {len(out)} model(s): {', '.join(out)}")
-    return dict(sorted(out.items()))
+    return out
 
 
 MODELS: dict[str, dict[str, Any]] = discover_models()
@@ -480,31 +506,275 @@ def _novelty_md(species_conf: float, genus_conf: float | None,
             f"Consistent with a taxon the model was trained on.")
 
 
+# ---------------------------------------------------------------------------
+# ONNX INT4-W4 + Per-Family Calibrated RMD Backend (matches Android v1.0.10!)
+# ---------------------------------------------------------------------------
+
+_onnx_cache: dict[str, dict[str, Any]] = {}
+
+
+def _normal_cdf(z: float) -> float:
+    return 0.5 * (1.0 + math.erf(z / math.sqrt(2.0)))
+
+
+def _load_onnx_pack(repo: str, subdir: str) -> dict[str, Any]:
+    cache_key = f"{repo}/{subdir}"
+    if cache_key in _onnx_cache:
+        return _onnx_cache[cache_key]
+    if ort is None:
+        raise RuntimeError("onnxruntime is not installed")
+
+    manifest_path = hf_hub_download(repo_id=repo, filename=f"{subdir}/manifest.json")
+    manifest = json.loads(open(manifest_path).read())
+    pack_info = manifest["packs"][0]
+    files = pack_info["files"]
+
+    meta_path = hf_hub_download(repo_id=repo, filename=f"{subdir}/{files['metadata']['filename']}")
+    model_path = hf_hub_download(repo_id=repo, filename=f"{subdir}/{files['model']['filename']}")
+    nov_path = None
+    if "novelty" in files:
+        nov_path = hf_hub_download(repo_id=repo, filename=f"{subdir}/{files['novelty']['filename']}")
+
+    meta = json.loads(open(meta_path).read())
+    so = ort.SessionOptions()
+    so.intra_op_num_threads = max(2, min(8, os.cpu_count() or 4))
+    so.inter_op_num_threads = 1
+    so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    sess = ort.InferenceSession(model_path, sess_options=so, providers=["CPUExecutionProvider"])
+
+    novelty = None
+    if nov_path:
+        raw = open(nov_path, "rb").read()
+        assert raw[:8] == b"HBNOVEL1", "Invalid novelty_pack.bin header"
+        ver, feat_dim, proj_dim, num_sp, num_cdf, flags = struct.unpack_from("<6i", raw, 8)
+        off = 32
+        W_sp = np.frombuffer(raw, dtype="<f4", count=feat_dim * proj_dim, offset=off).reshape(feat_dim, proj_dim).copy(); off += feat_dim * proj_dim * 4
+        W_bg = np.frombuffer(raw, dtype="<f4", count=feat_dim * proj_dim, offset=off).reshape(feat_dim, proj_dim).copy(); off += feat_dim * proj_dim * 4
+        mu_bg = np.frombuffer(raw, dtype="<f4", count=proj_dim, offset=off).copy(); off += proj_dim * 4
+        mu_sp = np.frombuffer(raw, dtype="<f2", count=num_sp * proj_dim, offset=off).reshape(num_sp, proj_dim).astype(np.float32); off += num_sp * proj_dim * 2
+        cdf = np.frombuffer(raw, dtype="<f4", count=num_cdf, offset=off).copy()
+        novelty = {"W_sp": W_sp, "W_bg": W_bg, "mu_bg": mu_bg, "mu_sp": mu_sp, "cdf": cdf, "num_cdf": num_cdf}
+
+    bundle = {
+        "session": sess,
+        "input_name": sess.get_inputs()[0].name,
+        "meta": meta,
+        "log_prior": np.array(meta.get("log_prior", []), dtype=np.float32),
+        "novelty": novelty,
+    }
+    _onnx_cache[cache_key] = bundle
+    print(f"[onnx] loaded {cache_key} ({len(meta['species'])} spp, RMD={'yes' if novelty else 'no'})")
+    return bundle
+
+
+def _softmax_np(x: np.ndarray) -> np.ndarray:
+    e = np.exp(x - np.max(x))
+    return e / np.maximum(e.sum(), 1e-12)
+
+
+def _topk_np(probs: np.ndarray, names: list[str], k: int) -> dict[str, float]:
+    k = min(k, len(probs), len(names))
+    idx = np.argpartition(-probs, k - 1)[:k]
+    idx = idx[np.argsort(-probs[idx])]
+    return {names[int(i)]: float(probs[int(i)]) for i in idx}
+
+
+def _render_novelty_html(tier: int, headline: str, explanation: str, chips: list[str],
+                         rmd_pct: float | None, rmd_scope: str, elapsed_s: float | None = None) -> str:
+    styles = {
+        1: ("background:linear-gradient(135deg,#7f1d1d 0%,#b91c1c 60%,#9a3412 100%);color:#fff;border:2px solid #fbbf24;",
+            "background:#fbbf24;color:#450a0a;", "★ POSSIBLE NEW SPECIES"),
+        2: ("background:linear-gradient(135deg,#fffbeb 0%,#fef3c7 100%);color:#78350f;border:2px solid #f59e0b;",
+            "background:#f59e0b;color:#fff;", "UNCERTAIN SPECIES"),
+        3: ("background:linear-gradient(135deg,#fff7ed 0%,#ffedd5 100%);color:#7c2d12;border:2px solid #fb923c;",
+            "background:#ea580c;color:#fff;", "LOW CONFIDENCE / UNTRAINED"),
+        4: ("background:linear-gradient(135deg,#ecfdf5 0%,#dcfce7 100%);color:#14532d;border:1.5px solid #86efac;",
+            "background:#16a34a;color:#fff;", "✓ RECOGNISED SPECIES"),
+    }
+    card_css, kicker_css, kicker_txt = styles[tier]
+    chip_bg = "rgba(255,255,255,0.18)" if tier == 1 else "rgba(255,255,255,0.85)"
+    chips_html = "".join(
+        f'<span style="display:inline-block;padding:3px 9px;border-radius:999px;font-size:12px;'
+        f'font-weight:700;background:{chip_bg};margin:2px 4px 2px 0;">{_html.escape(c)}</span>'
+        for c in chips
+    )
+    meter_html = ""
+    if rmd_pct is not None and tier in (1, 2):
+        pos = max(2.0, min(98.0, float(rmd_pct)))
+        box_bg = "rgba(0,0,0,0.22)" if tier == 1 else "rgba(255,255,255,0.72)"
+        meter_html = (
+            f'<div style="margin-top:10px;padding:8px 10px;border-radius:10px;background:{box_bg};">'
+            f'<div style="display:flex;justify-content:space-between;font-size:12px;font-weight:700;margin-bottom:5px;">'
+            f'<span>Embedding Novelty ({_html.escape(rmd_scope)})</span>'
+            f'<span>{rmd_pct:.1f}th percentile</span></div>'
+            f'<div style="height:8px;border-radius:999px;background:linear-gradient(90deg,#22c55e 0%,#eab308 72%,#f97316 88%,#ef4444 100%);position:relative;">'
+            f'<div style="position:absolute;top:-3px;left:{pos:.1f}%;width:14px;height:14px;border-radius:50%;'
+            f'background:#fff;border:3px solid #111;transform:translateX(-50%);"></div></div></div>'
+        )
+    time_html = f'<span style="font-size:11px;opacity:0.8;margin-left:8px;">({elapsed_s:.2f} s)</span>' if elapsed_s else ""
+    return (
+        f'<div style="border-radius:16px;padding:15px 16px;margin-bottom:8px;{card_css}">'
+        f'<span style="display:inline-block;padding:3px 9px;border-radius:999px;font-size:11px;'
+        f'font-weight:900;letter-spacing:0.06em;{kicker_css}">{kicker_txt}</span>{time_html}'
+        f'<div style="font-size:20px;font-weight:900;margin-top:6px;line-height:1.2;">{_html.escape(headline)}</div>'
+        f'<div style="font-size:13px;line-height:1.45;margin-top:5px;opacity:0.95;">{_html.escape(explanation)}</div>'
+        f'{meter_html}'
+        f'<div style="margin-top:9px;">{chips_html}</div>'
+        f'</div>'
+    )
+
+
+def _identify_onnx_pack(image: Image.Image, entry: dict[str, Any]):
+    t0 = time.time()
+    bundle = _load_onnx_pack(entry["repo"], entry["subdir"])
+    meta = bundle["meta"]
+    img_sz = int(meta.get("img_size", 640))
+
+    img = ImageOps.exif_transpose(image).convert("RGB")
+    tfm = transforms.Compose([
+        transforms.Resize(img_sz, interpolation=transforms.InterpolationMode.BICUBIC),
+        transforms.CenterCrop(img_sz),
+        transforms.ToTensor(),
+        transforms.Normalize(mean=meta.get("mean", IMAGENET_MEAN), std=meta.get("std", IMAGENET_STD)),
+    ])
+    x = tfm(img).unsqueeze(0).numpy().astype(np.float32)
+
+    outs = bundle["session"].run(None, {bundle["input_name"]: x})
+    sp_lg, ge_lg, fa_lg = outs[0][0], outs[1][0], outs[2][0]
+    emb = outs[3][0] if len(outs) >= 4 else None
+
+    temp = max(float(meta.get("temperature", 0.6845)), 0.05)
+    tau = float(meta.get("recommended_tau", -0.5))
+    lp = bundle["log_prior"]
+    adj_sp = (sp_lg + (tau * lp if len(lp) == len(sp_lg) else 0.0)) / temp
+
+    sp_p = _softmax_np(adj_sp)
+    ge_p = _softmax_np(ge_lg)
+    fa_p = _softmax_np(fa_lg)
+
+    sp_dict = _topk_np(sp_p, meta["species"], TOPK)
+    ge_dict = _topk_np(ge_p, meta["genus"], TOPK)
+    fa_dict = _topk_np(fa_p, meta["family"], 3)
+
+    top_sp_name, sp_conf = next(iter(sp_dict.items()))
+    top_ge_name, ge_conf = next(iter(ge_dict.items()))
+    top_fa_name, fa_conf = next(iter(fa_dict.items()))
+    fa_idx = int(np.argmax(fa_p))
+
+    nov = bundle["novelty"]
+    has_rmd = nov is not None and emb is not None
+    fam_med = meta.get("family_rmd_median") or []
+    fam_sd = meta.get("family_rmd_mad_sd") or []
+    has_fam_norm = has_rmd and fa_idx < len(fam_med) and fa_idx < len(fam_sd)
+
+    rmd_pct: float | None = None
+    if has_rmd:
+        d_sp = float(np.sqrt(((nov["mu_sp"] - (emb @ nov["W_sp"])[None, :]) ** 2).sum(axis=1).min()))
+        d_bg = float(np.sqrt(((nov["mu_bg"] - (emb @ nov["W_bg"])) ** 2).sum()))
+        rmd = d_sp - d_bg
+        if has_fam_norm:
+            z = (rmd - float(fam_med[fa_idx])) / max(float(fam_sd[fa_idx]), 0.5)
+            rmd_pct = max(0.0, min(100.0, _normal_cdf(z) * 100.0))
+        else:
+            cdf = nov["cdf"]
+            idx = int(np.searchsorted(cdf, rmd))
+            if idx <= 0:
+                rmd_pct = 0.0
+            elif idx >= nov["num_cdf"]:
+                rmd_pct = 100.0
+            else:
+                frac = (rmd - float(cdf[idx - 1])) / max(float(cdf[idx] - cdf[idx - 1]), 1e-8)
+                rmd_pct = ((idx - 1) + frac) * (100.0 / (nov["num_cdf"] - 1))
+
+    is_t3 = (ge_conf < 0.50) or (fa_conf < 0.60)
+    gap = ge_conf - sp_conf
+    if has_fam_norm and rmd_pct is not None:
+        is_t1 = (not is_t3) and ge_conf >= 0.70 and (
+            (sp_conf < 0.45 and rmd_pct >= 80.0)
+            or (sp_conf < 0.58 and gap >= 0.25 and rmd_pct >= 88.0)
+            or (sp_conf < 0.65 and rmd_pct >= 95.0)
+        )
+    else:
+        is_t1 = (not is_t3) and ge_conf >= 0.70 and (
+            (sp_conf < 0.45 and (rmd_pct is None or rmd_pct >= 60.0))
+            or (sp_conf < 0.58 and gap >= 0.25 and (rmd_pct is None or rmd_pct >= 70.0))
+        )
+    is_t2 = (not is_t3) and (not is_t1) and ge_conf >= 0.55 and sp_conf < 0.65
+    rmd_scope = f"in {top_fa_name}" if has_fam_norm else "RMD"
+
+    if is_t1:
+        tier = 1
+        headline = f"Possible New Species in {top_ge_name}"
+        expl = (
+            f"Genus {top_ge_name} is confident ({ge_conf:.0%}), while species match is low ({sp_conf:.0%})"
+            + (f" and embedding novelty is high ({rmd_pct:.0f}th pct {rmd_scope})." if rmd_pct is not None else ".")
+            + " Check omitted rare congeners or flag for specialist review."
+        )
+        chips = [f"Genus: {top_ge_name} {ge_conf:.0%}", f"Top Species: {sp_conf:.0%}"]
+        if rmd_pct is not None:
+            chips.append(f"Novelty ({rmd_scope}): {rmd_pct:.0f}th pct")
+    elif is_t2:
+        tier = 2
+        headline = f"Genus {top_ge_name} ({ge_conf:.0%}) — Species Uncertain"
+        expl = f"Placed reliably in {top_ge_name}, with split species confidence (top match {top_sp_name} at {sp_conf:.0%}). Compare the top candidates below."
+        chips = [f"Genus: {top_ge_name} {ge_conf:.0%}", f"Top Species: {sp_conf:.0%}"]
+        if rmd_pct is not None:
+            chips.append(f"Novelty ({rmd_scope}): {rmd_pct:.0f}th pct")
+    elif is_t3:
+        tier = 3
+        headline = "Low Confidence — Possible Untrained Taxon"
+        expl = f"Family ({fa_conf:.0%}) or Genus ({ge_conf:.0%}) confidence is low. Active pack covers {meta.get('covered_summary', '72 families')}."
+        chips = [f"Family: {fa_conf:.0%}", f"Genus: {ge_conf:.0%}"]
+    else:
+        tier = 4
+        headline = top_sp_name
+        high_rmd = rmd_pct is not None and rmd_pct >= 95.0
+        expl = (
+            f"Confident match ({sp_conf:.0%} species, {ge_conf:.0%} genus). Elevated embedding distance ({rmd_pct:.0f}th pct {rmd_scope}) — often caused by lighting, angle, or unusual preservation."
+            if high_rmd else
+            f"Confident match across Family ({fa_conf:.0%}), Genus ({ge_conf:.0%}), and Species ({sp_conf:.0%})."
+        )
+        chips = [f"Species: {sp_conf:.0%} ✓", f"Genus: {ge_conf:.0%} ✓"]
+        if rmd_pct is not None:
+            chips.append(f"Novelty ({rmd_scope}): {rmd_pct:.0f}th pct")
+
+    excl_genus = (meta.get("excluded_species_by_genus") or {}).get(top_ge_name, [])
+    notice = ""
+    if excl_genus:
+        shown = ", ".join(f"*{s}*" for s in excl_genus[:20])
+        more = f" +{len(excl_genus) - 20} more" if len(excl_genus) > 20 else ""
+        notice = f"⚠️ **{len(excl_genus)} rare *{top_ge_name}* species were omitted from training** — verify before declaring new:\n\n{shown}{more}"
+
+    elapsed = time.time() - t0
+    verdict_html = _render_novelty_html(tier, headline, expl, chips, rmd_pct, rmd_scope, elapsed)
+    return (
+        sp_dict,
+        gr.update(value=ge_dict, visible=True),
+        gr.update(value=fa_dict, visible=True),
+        gr.update(value=verdict_html, visible=True),
+        notice,
+    )
+
+
 def identify(image: Image.Image, model_choice: str,
              lat: float | None, lon: float | None):
-    """Returns (species preds, genus panel, novelty verdict, excluded notice).
-
-    Both ranks come from one backbone pass, so there is no reason to make the
-    user choose: a specimen can be a confident genus and an uncertain species,
-    and seeing both at once is the whole point. The genus panel stays hidden
-    for models without a genus head.
-
-    The novelty verdict answers the question a softmax classifier otherwise
-    hides — "is this even a taxon I know?" — since it must file every input
-    under some trained class, however alien.
-    """
+    """Returns (species preds, genus panel, family panel, novelty verdict HTML, excluded notice)."""
     blank = gr.update(visible=False)
     if image is None:
-        return {}, blank, blank, ""
+        return {}, blank, blank, blank, ""
     entry = MODELS.get(model_choice)
     if entry is None:
-        return {}, blank, blank, ""
+        return {}, blank, blank, blank, ""
+
+    if entry.get("backend") == "onnx_pack":
+        return _identify_onnx_pack(image, entry)
+
     repo = entry["repo"]
     bundle = _load_from_hub(repo)
     cfg = bundle["config"]
     image_sz = int(cfg.get("image_sz", 640))
     tfm = _build_transform(image_sz)
-    x = tfm(image.convert("RGB")).unsqueeze(0)
+    x = tfm(ImageOps.exif_transpose(image).convert("RGB")).unsqueeze(0)
     geo = _encode_coords(lat, lon) if bundle["use_location"] else None
     probs, genus_probs = _infer_on_gpu(repo, x, geo)
     preds = _topk_dict(probs.squeeze(0), bundle["nameslist"])
@@ -519,16 +789,11 @@ def identify(image: Image.Image, model_choice: str,
     if has_genus:
         genus_preds = _topk_dict(genus_probs.squeeze(0), genus_names)
         genus_panel = gr.update(value=genus_preds, visible=True)
-        # Genus confidence is a novelty signal ONLY when the head can represent
-        # "some other genus". A model trained on one or a few genera has a genus
-        # softmax pinned near 1.0 for every input — including a non-plant — so
-        # using it would falsely reassure. Below the breadth floor, fall back to
-        # species max-softmax alone (which degrades gracefully rather than
-        # lying). See docs/novelty_and_mislabel_detection.md §4.3.
         if len(genus_names) >= _OOD_MIN_GENERA:
             top_genus, genus_conf = next(iter(genus_preds.items()))
-    novelty = _novelty_md(species_conf, genus_conf, top_genus, cfg)
-    return preds, genus_panel, gr.update(value=novelty, visible=True), notice
+    novelty_md = _novelty_md(species_conf, genus_conf, top_genus, cfg)
+    verdict_html = f'<div style="padding:12px 14px;border-radius:12px;background:#f5f8f6;border:1px solid #d5e2d9;">{novelty_md}</div>'
+    return preds, genus_panel, blank, gr.update(value=verdict_html, visible=True), notice
 
 
 def _model_info(model_choice: str) -> str:
@@ -569,12 +834,12 @@ def _filter_models(query: str, current: str):
 # UI
 # ---------------------------------------------------------------------------
 
-# Force mobile file inputs to open the rear camera directly instead of a
-# file/gallery chooser. Browsers read capture="environment" when the input
-# is tapped; the MutationObserver re-applies it to inputs Gradio creates
-# lazily (e.g. after clearing an image). Runs on page load via Blocks(js=).
+# Only apply capture="environment" on touch/mobile browsers so desktop monitors
+# keep clean drag-and-drop & file dialog behavior!
 _CAPTURE_JS = """
 () => {
+  const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+  if (!isMobile) return;
   const apply = () => document.querySelectorAll('input[type=file]')
       .forEach(el => el.setAttribute('capture', 'environment'));
   apply();
@@ -584,82 +849,75 @@ _CAPTURE_JS = """
 
 
 def _image_kwargs() -> dict:
-    """Camera-first image input. Use only the 'upload' source: on a phone it
-    invokes the native camera app (rear lens, no selfie mirroring) plus the
-    photo library. The in-browser 'webcam' source defaults to the front
-    camera and mirrors the frame — wrong for photographing a sheet."""
-    return dict(type="pil", label="Specimen photo (tap to use your camera)",
-                sources=["upload"])
+    """Desktop drag-and-drop + Ctrl+V clipboard paste + mobile rear-camera upload."""
+    return dict(
+        type="pil",
+        label="Specimen photo — drag & drop, paste (Ctrl+V), or click to upload",
+        sources=["upload", "clipboard"],
+        height=540,
+    )
 
 
 with gr.Blocks(title="Herbarium ID", js=_CAPTURE_JS) as demo:
-    gr.Markdown("# Herbarium specimen identification")
+    gr.Markdown("# 🌿 Herbarium Specimen Identification")
     gr.Markdown(
-        "Photograph a herbarium sheet with your phone (or upload an image) "
-        "and pick a model — it returns the top-5 species, and, where the model "
-        "has a genus head, the top-5 genera predicted directly. Genus is "
-        "usually the more reliable of the two. Tap ⟳ to refresh the model list."
+        "Drag-and-drop, paste (`Ctrl+V`), or upload a herbarium sheet (or fresh cutting on newspaper). "
+        "Returns **Family**, **Genus** (*most reliable*), and **Species** (`τ = -0.50`) alongside a "
+        "**per-family calibrated RMD novelty check** for possible new species. "
+        "Need offline field use on Android? [Download the Android Field App (`v1.0.10`)](https://github.com/ggosline/herbarium-field-id/releases/latest)."
     )
     with gr.Row():
         with gr.Column(scale=1):
-            search = gr.Textbox(
-                placeholder="Filter models…", show_label=False, container=False,
-                visible=len(MODELS) > _PICKER_SEARCH_THRESHOLD,
-            )
-            with gr.Row():
-                # Radio, not Dropdown: a Gradio dropdown's popup panel is
-                # unreliable on mobile browsers (it would only ever show the
-                # selected option). Radio renders every model as an inline
-                # tappable item — no popup, works everywhere. The filter box
-                # above keeps it manageable once there are many models.
-                model_dd = gr.Radio(
-                    choices=list(MODELS), value=DEFAULT_MODEL,
-                    label="Model", interactive=True, scale=5,
-                )
-                refresh = gr.Button("⟳", scale=1, min_width=48)
-            info = gr.Markdown(_model_info(DEFAULT_MODEL))
             img = gr.Image(**_image_kwargs())
-            # Location is irrelevant for sheets shot inside the herbarium and
-            # only used by geo-aware models, so keep it out of the way.
-            with gr.Accordion("Location (optional — geo-aware models only)",
-                              open=False):
+            run = gr.Button("Identify Specimen", variant="primary", size="lg")
+            with gr.Accordion("Model Picker & Options", open=False):
+                search = gr.Textbox(
+                    placeholder="Filter models…", show_label=False, container=False,
+                    visible=len(MODELS) > _PICKER_SEARCH_THRESHOLD,
+                )
                 with gr.Row():
-                    lat_in = gr.Number(label="Latitude (°)", value=None,
+                    model_dd = gr.Radio(
+                        choices=list(MODELS), value=DEFAULT_MODEL,
+                        label="Model", interactive=True, scale=5,
+                    )
+                    refresh = gr.Button("⟳", scale=1, min_width=48)
+                info = gr.Markdown(_model_info(DEFAULT_MODEL))
+                with gr.Row():
+                    lat_in = gr.Number(label="Latitude (° — geo models)", value=None,
                                        minimum=-90, maximum=90)
-                    lon_in = gr.Number(label="Longitude (°)", value=None,
+                    lon_in = gr.Number(label="Longitude (° — geo models)", value=None,
                                        minimum=-180, maximum=180)
-            run = gr.Button("Identify", variant="primary")
         with gr.Column(scale=1):
-            # Novelty verdict first: whether to trust the lists below at all is
-            # the thing to read before the ranked names themselves. Hidden until
-            # an identification produces one.
-            novelty_out = gr.Markdown(visible=False)
-            out = gr.Label(num_top_classes=TOPK, label="Species — top 5")
-            # Hidden until a model with a trained genus head produces a result.
-            # Genus is the model's most reliable answer, so it is shown beside
-            # the species list rather than behind a rank selector.
+            # Prominent 4-Tier Novelty Hero Card FIRST (exact parity with Android v1.0.10!)
+            novelty_out = gr.HTML(visible=False)
+            family_out = gr.Label(num_top_classes=3,
+                                  label="Family — top 3",
+                                  visible=False)
             genus_out = gr.Label(num_top_classes=TOPK,
-                                 label="Genus — top 5 (predicted directly)",
+                                 label="Genus — top 5 (★ Most Reliable Rank)",
                                  visible=False)
+            out = gr.Label(num_top_classes=TOPK, label="Species — top 5 (calibrated τ = -0.50)")
             excluded_note = gr.Markdown("")
 
+    outputs = [out, genus_out, family_out, novelty_out, excluded_note]
     model_dd.change(fn=_model_info, inputs=model_dd, outputs=info)
     search.change(fn=_filter_models, inputs=[search, model_dd], outputs=model_dd)
     refresh.click(fn=_refresh_models, outputs=[model_dd, info, search])
-    run.click(fn=identify, inputs=[img, model_dd, lat_in, lon_in],
-              outputs=[out, genus_out, novelty_out, excluded_note])
+    run.click(fn=identify, inputs=[img, model_dd, lat_in, lon_in], outputs=outputs)
+    img.upload(fn=identify, inputs=[img, model_dd, lat_in, lon_in], outputs=outputs)
 
 
 # ---------------------------------------------------------------------------
-# Pre-load only the default model at import. ZeroGPU's pickle-based arg
-# passing makes ferrying 1.2 GB per call infeasible, so the model must live
-# in the parent process cache (the GPU subprocess inherits it on fork).
-# We warm just the default — the rest load lazily on selection, bounded by
-# the LRU above so many published families don't exhaust memory.
+# Pre-load only the default model at import.
 # ---------------------------------------------------------------------------
 try:
-    _load_from_hub(MODELS[DEFAULT_MODEL]["repo"])
-    print(f"[startup] preloaded {MODELS[DEFAULT_MODEL]['repo']}")
+    _def_entry = MODELS[DEFAULT_MODEL]
+    if _def_entry.get("backend") == "onnx_pack":
+        _load_onnx_pack(_def_entry["repo"], _def_entry["subdir"])
+        print(f"[startup] preloaded ONNX pack {_def_entry['repo']}/{_def_entry['subdir']}")
+    else:
+        _load_from_hub(_def_entry["repo"])
+        print(f"[startup] preloaded {_def_entry['repo']}")
 except Exception as e:
     print(f"[startup] preload of default model failed: {e}")
 
