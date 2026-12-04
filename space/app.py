@@ -490,11 +490,16 @@ def _novelty_md(species_conf: float, genus_conf: float | None,
                 f"species not represented in the model. **The genus is the more "
                 f"trustworthy answer.**"
             )
+        extra = (
+            "\n\n> ⚠️ **Near-100% confidence** — if you are testing a public "
+            "GBIF/herbarium scan, this image may have been seen in training."
+            if species_conf >= 0.995 else ""
+        )
         return (
             f"### ✅ Recognised taxon\n"
             f"Confident at both ranks (genus *{top_genus}* {genus_conf:.0%}, "
             f"species {species_conf:.0%}). Consistent with a taxon the model was "
-            f"trained on."
+            f"trained on.{extra}"
         )
 
     # No genus head — fall back to species max-softmax alone.
@@ -504,8 +509,13 @@ def _novelty_md(species_conf: float, genus_conf: float | None,
             f"This may be a taxon the model has not seen — the top species is a "
             f"best guess, not a recognition."
         )
+    extra = (
+        "\n\n> ⚠️ **Near-100% confidence** — if you are testing a public "
+        "GBIF/herbarium scan, this image may have been seen in training."
+        if species_conf >= 0.995 else ""
+    )
     return (f"### ✅ Recognised ({species_conf:.0%})\n"
-            f"Consistent with a taxon the model was trained on.")
+            f"Consistent with a taxon the model was trained on.{extra}")
 
 
 # ---------------------------------------------------------------------------
@@ -581,8 +591,17 @@ def _topk_np(probs: np.ndarray, names: list[str], k: int) -> dict[str, float]:
     return {names[int(i)]: float(probs[int(i)]) for i in idx}
 
 
+def _fmt_pct(p: float) -> str:
+    if p >= 0.999:
+        return f"{p * 100:.2f}%"
+    if p >= 0.99:
+        return f"{p * 100:.1f}%"
+    return f"{p:.0%}"
+
+
 def _render_novelty_html(tier: int, headline: str, explanation: str, chips: list[str],
-                         rmd_pct: float | None, rmd_scope: str, elapsed_s: float | None = None) -> str:
+                         rmd_pct: float | None, rmd_scope: str, elapsed_s: float | None = None,
+                         warning_note: str | None = None) -> str:
     styles = {
         1: ("background:linear-gradient(135deg,#7f1d1d 0%,#b91c1c 60%,#9a3412 100%);color:#fff;border:2px solid #fbbf24;",
             "background:#fbbf24;color:#450a0a;", "★ POSSIBLE NEW SPECIES"),
@@ -613,6 +632,14 @@ def _render_novelty_html(tier: int, headline: str, explanation: str, chips: list
             f'<div style="position:absolute;top:-3px;left:{pos:.1f}%;width:14px;height:14px;border-radius:50%;'
             f'background:#fff;border:3px solid #111;transform:translateX(-50%);"></div></div></div>'
         )
+    warn_html = ""
+    if warning_note:
+        warn_html = (
+            f'<div style="margin-top:9px;padding:8px 10px;border-radius:10px;'
+            f'background:#fef3c7;color:#78350f;border:1px solid #f59e0b;'
+            f'font-size:12.5px;line-height:1.4;font-weight:600;">'
+            f'⚠️ {_html.escape(warning_note)}</div>'
+        )
     time_html = f'<span style="font-size:11px;opacity:0.8;margin-left:8px;">({elapsed_s:.2f} s)</span>' if elapsed_s else ""
     return (
         f'<div style="border-radius:16px;padding:15px 16px;margin-bottom:8px;{card_css}">'
@@ -621,6 +648,7 @@ def _render_novelty_html(tier: int, headline: str, explanation: str, chips: list
         f'<div style="font-size:20px;font-weight:900;margin-top:6px;line-height:1.2;">{_html.escape(headline)}</div>'
         f'<div style="font-size:13px;line-height:1.45;margin-top:5px;opacity:0.95;">{_html.escape(explanation)}</div>'
         f'{meter_html}'
+        f'{warn_html}'
         f'<div style="margin-top:9px;">{chips_html}</div>'
         f'</div>'
     )
@@ -704,6 +732,7 @@ def _identify_onnx_pack(image: Image.Image, entry: dict[str, Any]):
     is_t2 = (not is_t3) and (not is_t1) and ge_conf >= 0.55 and sp_conf < 0.65
     rmd_scope = f"in {top_fa_name}" if has_fam_norm else "RMD"
 
+    warning_note: str | None = None
     if is_t1:
         tier = 1
         headline = f"Possible New Species in {top_ge_name}"
@@ -731,12 +760,26 @@ def _identify_onnx_pack(image: Image.Image, entry: dict[str, Any]):
         tier = 4
         headline = top_sp_name
         high_rmd = rmd_pct is not None and rmd_pct >= 95.0
+        sp_str = _fmt_pct(sp_conf)
+        ge_str = _fmt_pct(ge_conf)
+        fa_str = _fmt_pct(fa_conf)
         expl = (
-            f"Confident match ({sp_conf:.0%} species, {ge_conf:.0%} genus). Elevated embedding distance ({rmd_pct:.0f}th pct {rmd_scope}) — often caused by lighting, angle, or unusual preservation."
+            f"Confident match ({sp_str} species, {ge_str} genus). Elevated embedding distance ({rmd_pct:.0f}th pct {rmd_scope}) — often caused by lighting, angle, or unusual preservation."
             if high_rmd else
-            f"Confident match across Family ({fa_conf:.0%}), Genus ({ge_conf:.0%}), and Species ({sp_conf:.0%})."
+            f"Confident match across Family ({fa_str}), Genus ({ge_str}), and Species ({sp_str})."
         )
-        chips = [f"Species: {sp_conf:.0%} ✓", f"Genus: {ge_conf:.0%} ✓"]
+        if sp_conf >= 0.999:
+            warning_note = (
+                f"Extreme confidence ({sp_conf * 100:.2f}%): fewer than 4% of unseen held-out sheets reach ≥99.9%. "
+                f"If you are testing a public GBIF/herbarium scan, this image was probably seen in training."
+            )
+        elif sp_conf >= 0.995:
+            warning_note = (
+                f"Near-100% confidence ({sp_conf * 100:.1f}%, rounds to 100%): if you are testing a public "
+                f"GBIF/herbarium scan, this image may have been seen in training (note: ~26% of genuinely unseen "
+                f"specimens also reach ≥99.5%)."
+            )
+        chips = [f"Species: {sp_str} ✓", f"Genus: {ge_str} ✓"]
         if rmd_pct is not None:
             chips.append(f"Novelty ({rmd_scope}): {rmd_pct:.0f}th pct")
 
@@ -748,7 +791,9 @@ def _identify_onnx_pack(image: Image.Image, entry: dict[str, Any]):
         notice = f"⚠️ **{len(excl_genus)} rare *{top_ge_name}* species were omitted from training** — verify before declaring new:\n\n{shown}{more}"
 
     elapsed = time.time() - t0
-    verdict_html = _render_novelty_html(tier, headline, expl, chips, rmd_pct, rmd_scope, elapsed)
+    verdict_html = _render_novelty_html(
+        tier, headline, expl, chips, rmd_pct, rmd_scope, elapsed, warning_note=warning_note
+    )
     return (
         sp_dict,
         gr.update(value=ge_dict, visible=True),
@@ -833,7 +878,9 @@ def identify_url(url: str, model_choice: str,
         return gr.update(), {}, blank, blank, gr.update(value=err_html, visible=True), ""
 
     sp, ge, fa, nov, notice = identify(image, model_choice, lat, lon)
-    return image, sp, ge, fa, nov, notice
+    preview = ImageOps.exif_transpose(image).convert("RGB")
+    preview.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
+    return preview, sp, ge, fa, nov, notice
 
 
 def _model_info(model_choice: str) -> str:
@@ -960,6 +1007,7 @@ def _image_kwargs() -> dict:
     """Desktop drag-and-drop + Ctrl+V clipboard paste + mobile rear-camera upload."""
     return dict(
         type="pil",
+        format="jpeg",
         elem_id="herb-img-in",
         label="Specimen photo — drag & drop a file or web image, paste (Ctrl+V), or click to upload",
         sources=["upload", "clipboard"],
