@@ -18,11 +18,13 @@ that the training script used.
 from __future__ import annotations
 
 import html as _html
+import io
 import json
 import math
 import os
 import struct
 import time
+import urllib.request
 from collections import OrderedDict
 from typing import Any
 
@@ -796,6 +798,44 @@ def identify(image: Image.Image, model_choice: str,
     return preds, genus_panel, blank, gr.update(value=verdict_html, visible=True), notice
 
 
+def identify_url(url: str, model_choice: str,
+                 lat: float | None, lon: float | None):
+    """Fetch a herbarium image URL server-side (no browser CORS!) and run identify()."""
+    blank = gr.update(visible=False)
+    u = (url or "").strip()
+    if not u:
+        return gr.update(), {}, blank, blank, blank, ""
+    if not (u.startswith("http://") or u.startswith("https://")):
+        err_html = _render_novelty_html(
+            3, "Invalid Image URL",
+            "Please paste a direct http(s) image link (e.g. from GBIF, JACQ, Kew, or Meise).",
+            [], None, "", None
+        )
+        return gr.update(), {}, blank, blank, gr.update(value=err_html, visible=True), ""
+    try:
+        req = urllib.request.Request(
+            u,
+            headers={
+                "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) HerbariumID/1.0",
+                "Accept": "image/*,*/*;q=0.8",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            data = resp.read(40 * 1024 * 1024)  # 40 MB safety cap
+        image = Image.open(io.BytesIO(data))
+        image.load()
+    except Exception as e:
+        err_html = _render_novelty_html(
+            3, "Could Not Fetch Image URL",
+            f"Failed to download {u}: {e}. Try right-clicking the image -> Copy image, or save & drag the file.",
+            [], None, "", None
+        )
+        return gr.update(), {}, blank, blank, gr.update(value=err_html, visible=True), ""
+
+    sp, ge, fa, nov, notice = identify(image, model_choice, lat, lon)
+    return image, sp, ge, fa, nov, notice
+
+
 def _model_info(model_choice: str) -> str:
     e = MODELS.get(model_choice)
     if not e:
@@ -834,16 +874,84 @@ def _filter_models(query: str, current: str):
 # UI
 # ---------------------------------------------------------------------------
 
-# Only apply capture="environment" on touch/mobile browsers so desktop monitors
-# keep clean drag-and-drop & file dialog behavior!
+# 1) Apply capture="environment" ONLY on phones (keeps desktop drag/drop clean).
+# 2) On desktop, let users drag an image straight from another browser tab (which
+#    browsers deliver as a URL, not a File) OR press Ctrl+V with an image URL or
+#    copied image anywhere on the page!
 _CAPTURE_JS = """
 () => {
   const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-  if (!isMobile) return;
-  const apply = () => document.querySelectorAll('input[type=file]')
-      .forEach(el => el.setAttribute('capture', 'environment'));
-  apply();
-  new MutationObserver(apply).observe(document.body, {childList: true, subtree: true});
+  if (isMobile) {
+    const apply = () => document.querySelectorAll('input[type=file]')
+        .forEach(el => el.setAttribute('capture', 'environment'));
+    apply();
+    new MutationObserver(apply).observe(document.body, {childList: true, subtree: true});
+    return;
+  }
+
+  const triggerUrlFetch = (url) => {
+    const input = document.querySelector('#herb-url-in input, #herb-url-in textarea');
+    const btn = document.querySelector('#herb-url-btn');
+    if (!input || !btn) return false;
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set
+                || Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set;
+    if (setter) setter.call(input, url); else input.value = url;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    setTimeout(() => btn.click(), 60);
+    return true;
+  };
+
+  // Dragging an image from another browser tab onto the page -> extract URL & fetch server-side
+  window.addEventListener('dragover', (e) => {
+    if (e.dataTransfer && !e.dataTransfer.files?.length) e.preventDefault();
+  });
+  window.addEventListener('drop', (e) => {
+    const dt = e.dataTransfer;
+    if (!dt || (dt.files && dt.files.length > 0)) return; // let Gradio handle local files natively
+    let url = dt.getData('text/uri-list') || dt.getData('text/plain') || '';
+    if (!url) {
+      const html = dt.getData('text/html') || '';
+      const m = html.match(/<img[^>]+src=["']([^"']+)["']/i);
+      if (m) url = m[1];
+    }
+    url = url.split(/\\r?\\n/).find(line => /^https?:\\/\\//i.test(line.trim())) || '';
+    if (url) {
+      e.preventDefault();
+      e.stopPropagation();
+      triggerUrlFetch(url.trim());
+    }
+  }, true);
+
+  // Global Ctrl+V paste: works for BOTH copied image URLs and copied image bitmaps!
+  window.addEventListener('paste', (e) => {
+    const cd = e.clipboardData;
+    if (!cd) return;
+    // 1) Copied bitmap image -> feed into Gradio's file input directly
+    for (const item of (cd.items || [])) {
+      if (item.type && item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        const fileInput = document.querySelector('#herb-img-in input[type=file]');
+        if (file && fileInput) {
+          e.preventDefault();
+          const dt = new DataTransfer();
+          dt.items.add(file);
+          fileInput.files = dt.files;
+          fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+          return;
+        }
+      }
+    }
+    // 2) Copied URL (unless already focused inside another text box)
+    const active = document.activeElement;
+    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') && !active.closest('#herb-url-in')) {
+      return;
+    }
+    const text = (cd.getData('text/plain') || '').trim();
+    if (/^https?:\\/\\//i.test(text)) {
+      e.preventDefault();
+      triggerUrlFetch(text);
+    }
+  });
 }
 """
 
@@ -852,23 +960,32 @@ def _image_kwargs() -> dict:
     """Desktop drag-and-drop + Ctrl+V clipboard paste + mobile rear-camera upload."""
     return dict(
         type="pil",
-        label="Specimen photo — drag & drop, paste (Ctrl+V), or click to upload",
+        elem_id="herb-img-in",
+        label="Specimen photo — drag & drop a file or web image, paste (Ctrl+V), or click to upload",
         sources=["upload", "clipboard"],
-        height=540,
+        height=500,
     )
 
 
 with gr.Blocks(title="Herbarium ID", js=_CAPTURE_JS) as demo:
     gr.Markdown("# 🌿 Herbarium Specimen Identification")
     gr.Markdown(
-        "Drag-and-drop, paste (`Ctrl+V`), or upload a herbarium sheet (or fresh cutting on newspaper). "
-        "Returns **Family**, **Genus** (*most reliable*), and **Species** (`τ = -0.50`) alongside a "
-        "**per-family calibrated RMD novelty check** for possible new species. "
+        "**Drag & drop** a local file *or* an image from another browser tab (GBIF, JACQ, Kew), **paste (`Ctrl+V`)** "
+        "a copied image or image URL, or upload below. Returns **Family**, **Genus** (*most reliable*), and **Species** (`τ = -0.50`) "
+        "with a **per-family calibrated RMD novelty check**. "
         "Need offline field use on Android? [Download the Android Field App (`v1.0.10`)](https://github.com/ggosline/herbarium-field-id/releases/latest)."
     )
     with gr.Row():
         with gr.Column(scale=1):
             img = gr.Image(**_image_kwargs())
+            with gr.Row():
+                url_in = gr.Textbox(
+                    elem_id="herb-url-in",
+                    placeholder="Or paste / drop an image URL (e.g. https://object.jacq.org/europeana/W/64159.jpg)…",
+                    show_label=False,
+                    scale=4,
+                )
+                url_btn = gr.Button("Fetch URL", elem_id="herb-url-btn", variant="secondary", scale=1, min_width=100)
             run = gr.Button("Identify Specimen", variant="primary", size="lg")
             with gr.Accordion("Model Picker & Options", open=False):
                 search = gr.Textbox(
@@ -900,11 +1017,14 @@ with gr.Blocks(title="Herbarium ID", js=_CAPTURE_JS) as demo:
             excluded_note = gr.Markdown("")
 
     outputs = [out, genus_out, family_out, novelty_out, excluded_note]
+    url_outputs = [img, out, genus_out, family_out, novelty_out, excluded_note]
     model_dd.change(fn=_model_info, inputs=model_dd, outputs=info)
     search.change(fn=_filter_models, inputs=[search, model_dd], outputs=model_dd)
     refresh.click(fn=_refresh_models, outputs=[model_dd, info, search])
     run.click(fn=identify, inputs=[img, model_dd, lat_in, lon_in], outputs=outputs)
-    img.upload(fn=identify, inputs=[img, model_dd, lat_in, lon_in], outputs=outputs)
+    img.input(fn=identify, inputs=[img, model_dd, lat_in, lon_in], outputs=outputs)
+    url_btn.click(fn=identify_url, inputs=[url_in, model_dd, lat_in, lon_in], outputs=url_outputs)
+    url_in.submit(fn=identify_url, inputs=[url_in, model_dd, lat_in, lon_in], outputs=url_outputs)
 
 
 # ---------------------------------------------------------------------------
