@@ -1027,7 +1027,7 @@ with gr.Blocks(title="Herbarium ID", js=_CAPTURE_JS) as demo:
         "**Drag & drop** a local file *or* an image from another browser tab (GBIF, JACQ, Kew), **paste (`Ctrl+V`)** "
         "a copied image or image URL, or upload below. Returns **Family**, **Genus** (*most reliable*), and **Species** (`τ = -0.50`) "
         "with a **per-family calibrated RMD novelty check**. "
-        "Need offline field use on Android? [Download the Android Field App (`v1.0.10`)](https://github.com/ggosline/herbarium-field-id/releases/latest)."
+        "Need offline field use on Android? [Download the Android Field App (`v1.0.11`)](https://github.com/ggosline/herbarium-field-id/releases/latest)."
     )
     with gr.Row():
         with gr.Column(scale=1):
