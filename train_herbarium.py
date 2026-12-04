@@ -226,21 +226,23 @@ class HerbariumData:
                   f"in {self.pack_info.get('shards', '?')} shards, max side "
                   f"{self.pack_info.get('max_side', '?')} px)")
         for specsin_path, img_dir in sources:
-            df = pd.read_csv(specsin_path)
+            df = pd.read_csv(specsin_path, low_memory=False)
             if self.pack_dir is not None:
                 if "id" not in df.columns:
                     raise ValueError(f"{specsin_path} has no `id` column — for a shard pack, "
                                      f"pass its manifest.csv as the CSV")
                 keep_cols = keep_cols | {"id"}
-            mask = ~df["indet"].fillna(False).astype(bool) & df["hasfile"].fillna(False).astype(bool)
+            def _as_bool(series):
+                return series.astype("boolean").fillna(False).astype(bool)
+            mask = ~_as_bool(df["indet"]) & _as_bool(df["hasfile"])
             for col in ("outlier", "invalid"):
                 if col in df.columns:
-                    mask &= ~df[col].fillna(False).astype(bool)
+                    mask &= ~_as_bool(df[col])
             if exclude_low_material and "low_material" in df.columns:
-                mask &= ~df["low_material"].fillna(False).astype(bool)
+                mask &= ~_as_bool(df["low_material"])
             available = keep_cols | ({"family"} if "family" in df.columns else set())
             available |= coord_cols & set(df.columns)
-            available |= {"low_material"} & set(df.columns)
+            available |= {"low_material", "institutionCode"} & set(df.columns)
             df = df.loc[mask, list(available)].copy()
             df["abs_path"] = df["fname"].apply(lambda f: str(img_dir / f))
             # Shard samples were checked by pack_shards.py, and the path is only a
@@ -314,38 +316,10 @@ class HerbariumData:
                   f"(smallest: {int(kept_counts.min())}). Too sparse to actually learn, "
                   f"but they still occupy a class slot. Raise --sparse-threshold to drop them.")
 
-        # Cap images per CLASS, at the rank actually being trained (applied before
-        # the split so stratification still works).
-        #
-        # This used to group by "species" unconditionally, which quietly did almost
-        # nothing on a genus- or family-level model: capping each of Psychotria's
-        # 344 species at 100 still admits ~10,700 Psychotria images. Capping at the
-        # training rank is what you meant, and it is the cleanest way to deal with a
-        # long tail — it fixes the imbalance in the *data* (Rubiaceae genera: 552x →
-        # 15x at 300/genus) instead of lying to the loss about the class prior, and
-        # it cuts epoch time in proportion.
-        #
-        # Within an over-full class, sample round-robin across the next rank down so
-        # the class keeps its morphological breadth: a flat random 300 of Psychotria
-        # covers ~152 of its 344 species, round-robin covers 300.
-        if max_per_class and max_per_class > 0:
-            sub_col = {"family": "genus", "genus": "species"}.get(rank_col)
-            shuffled = combined.sample(frac=1.0, random_state=split_seed)
-            if sub_col and sub_col in shuffled.columns:
-                # cumcount gives each row its rank within its sub-taxon; a stable sort
-                # on it interleaves the sub-taxa, so head(cap) takes one from each in
-                # turn before taking a second from any.
-                order = shuffled.groupby([rank_col, sub_col]).cumcount()
-                shuffled = shuffled.assign(_rr=order).sort_values("_rr", kind="stable")
-            kept = shuffled.groupby(rank_col).head(max_per_class)
-            combined = (kept.drop(columns="_rr", errors="ignore")
-                            .sort_index().reset_index(drop=True))
-            per = combined[rank_col].value_counts()
-            print(f"  Per-{rank_col} cap ({max_per_class}): {len(combined):,} specimens remain, "
-                  f"imbalance now {per.max() / per.min():.1f}x"
-                  + (f" (sampled round-robin across {sub_col})" if sub_col else ""))
-
-        # Choose indexing column (same rank the filter and cap used)
+        # Choose indexing column (same rank the sparse filter used).
+        # Note: max_per_class is applied to df_train AFTER the split below so
+        # held-out validation/test sets are never thinned and --split-from stays
+        # intact.
         index_col = rank_col
         if index_col not in combined.columns:
             raise ValueError(f"Column '{index_col}' not found. Available: {list(combined.columns)}")
@@ -353,16 +327,6 @@ class HerbariumData:
         self.nameslist = sorted(combined[index_col].unique())
         self.namesdict = {n: i for i, n in enumerate(self.nameslist)}
         self.num_classes = len(self.nameslist)
-        self.weights = getweights(combined[index_col], class_weight_beta)
-
-        w_max, w_min = float(self.weights.max()), float(self.weights.min())
-        ratio = w_max / max(w_min, 1e-12)
-        print(f"  Class weights: beta={class_weight_beta} "
-              f"(ratio rarest:commonest = {ratio:,.0f}x)")
-        if ratio > 20:
-            print(f"  [warn] A {ratio:,.0f}x weight ratio is a {math.log(ratio):.1f}-logit "
-                  f"bias toward the rarest class at prediction time. On long-tailed data "
-                  f"this makes the tail swamp the head. Consider --class-weight-beta 0.")
 
         self.imagepath = ""  # DALI uses absolute paths; file_root must be ""
         self.hierarchical = hierarchical
@@ -428,7 +392,7 @@ class HerbariumData:
         # out set they would only drag down the accuracy that checkpoint selection,
         # early stopping and the calibration temperature all read, and identify flags
         # them rather than trusting the guess. --exclude-low-material drops them.
-        low = (combined["low_material"].fillna(False).astype(bool)
+        low = (combined["low_material"].astype("boolean").fillna(False).astype(bool)
                if "low_material" in combined.columns else pd.Series(False, index=combined.index))
         train_only = combined[low]
         combined = combined[~low]
@@ -481,7 +445,32 @@ class HerbariumData:
                 combined, test_size=train_val_split,
                 stratify=combined[index_col], random_state=split_seed
             )
-        df_train = pd.concat([df_train, train_only])
+        df_train = pd.concat([df_train, train_only], ignore_index=True)
+
+        # Cap training images per CLASS after the split so held-out validation/test
+        # sets are untouched and --split-from stays comparable. Within an over-full
+        # class, sample round-robin across the next rank down (genus/species), or
+        # across herbaria (institutionCode) at species rank to keep diversity.
+        if max_per_class and max_per_class > 0:
+            sub_col = {"family": "genus", "genus": "species", "species": "institutionCode"}.get(rank_col)
+            shuffled = df_train.sample(frac=1.0, random_state=split_seed)
+            if sub_col and sub_col in shuffled.columns:
+                sub_key = shuffled[sub_col].fillna("").astype(str)
+                order = shuffled.assign(_sub=sub_key).groupby([rank_col, "_sub"]).cumcount()
+                shuffled = shuffled.assign(_rr=order).sort_values("_rr", kind="stable")
+            kept = shuffled.groupby(rank_col).head(max_per_class)
+            df_train = kept.drop(columns="_rr", errors="ignore").reset_index(drop=True)
+            per = df_train[rank_col].value_counts()
+            print(f"  Per-{rank_col} train cap ({max_per_class}): {len(df_train):,} training specimens remain, "
+                  f"imbalance now {per.max() / per.min():.1f}x"
+                  + (f" (round-robin across {sub_col})" if (sub_col and sub_col in df_train.columns) else ""))
+
+        # Always shuffle df_train (seeded by split_seed) before DALI's [:keep]
+        # tail truncation in setup(): --split-from preserves CSV order and
+        # train_only (low_material) was concatenated at the tail, so without
+        # shuffling, [:keep] would systematically drop the last classes or sticks.
+        df_train = df_train.sample(frac=1.0, random_state=split_seed).reset_index(drop=True)
+
         self.train_files  = list(df_train["abs_path"])
         self.valid_files  = list(df_valid["abs_path"])
         self.train_labels = [self.namesdict[n] for n in df_train[index_col]]
@@ -497,17 +486,26 @@ class HerbariumData:
         # Per-class image counts aligned with nameslist. Embedded in every
         # checkpoint so identify can undo the training-time class weighting
         # post-hoc (--logit-adjust) without re-deriving counts from specsin.
-        #
-        # Counted over the TRAINING split alone. It used to count `combined`,
-        # i.e. train + val (+ test), which is not what the name or the
-        # --logit-adjust help text says: that flag treats these as the class
-        # prior the model was fitted to, and the model is fitted to train only.
-        # The two are near-proportional so the correction barely moves, but a
-        # number labelled "training images per class" should be one.
         _idx_counts = df_train[index_col].value_counts()
         self.class_counts = [int(_idx_counts.get(n, 0)) for n in self.nameslist]
 
-        self.train_coords = _encode_coords(df_train.reset_index(drop=True))
+        # Compute class weights from the actual training split aligned to nameslist.
+        if class_weight_beta <= 0:
+            self.weights = torch.ones(self.num_classes, dtype=torch.float32)
+        else:
+            cnt_t = torch.tensor([max(c, 1) for c in self.class_counts], dtype=torch.float32)
+            w = cnt_t.pow(-float(class_weight_beta))
+            self.weights = w / w.mean()
+        w_max, w_min = float(self.weights.max()), float(self.weights.min())
+        ratio = w_max / max(w_min, 1e-12)
+        print(f"  Class weights: beta={class_weight_beta} "
+              f"(ratio rarest:commonest = {ratio:,.0f}x)")
+        if ratio > 20:
+            print(f"  [warn] A {ratio:,.0f}x weight ratio is a {math.log(ratio):.1f}-logit "
+                  f"bias toward the rarest class at prediction time. On long-tailed data "
+                  f"this makes the tail swamp the head. Consider --class-weight-beta 0.")
+
+        self.train_coords = _encode_coords(df_train)
         self.valid_coords = _encode_coords(df_valid.reset_index(drop=True))
 
         self.test_files:  list[str] = []
@@ -520,16 +518,19 @@ class HerbariumData:
             if self.pack_dir is not None:
                 self.test_ids = [int(i) for i in df_test["id"]]
 
-        # Store per-category counts for downstream logging
-        self.species_counts = dict(combined["species"].value_counts().sort_index())
-        self.genus_counts   = dict(combined["genus"].value_counts().sort_index())
-        self.family_counts  = (dict(combined["family"].value_counts().sort_index())
-                               if "family" in combined.columns else {})
+        # Store per-category counts over all active splits (incl. low_material & test)
+        all_used = pd.concat(
+            [df_train, df_valid] + ([df_test] if df_test is not None and len(df_test) else []),
+            ignore_index=True,
+        )
+        self.species_counts = dict(all_used["species"].value_counts().sort_index())
+        self.genus_counts   = dict(all_used["genus"].value_counts().sort_index())
+        self.family_counts  = (dict(all_used["family"].value_counts().sort_index())
+                               if "family" in all_used.columns else {})
 
-        # n_all, not len(combined): `combined` has had the test set removed by now,
-        # so printing it would under-report the data set by exactly the held-out
-        # fraction.
-        print(f"\n  Combined: {n_all:,} specimens, {self.num_classes} {index_col} classes")
+        n_used = len(all_used)
+        print(f"\n  Combined: {n_used:,} specimens, {self.num_classes} {index_col} classes"
+              + (f" (from {n_all:,} before cap/split filter)" if n_used != n_all else ""))
         if hierarchical:
             print(f"  Hierarchical heads: {self.num_genus} genera"
                   + (f", {self.num_family} families" if self.num_family else ""))
@@ -546,7 +547,7 @@ class HerbariumData:
 def create_dali_pipeline(files, labels, crop, size, shard_id, num_shards,
                          file_root="", dali_cpu=False, is_training=True,
                          use_mmap=False, scale_jitter=1.0, random_crop=False,
-                         wds=None):
+                         wds=None, cpu_decode=True):
     if wds is not None:
         # Shard pack: wds = (tar paths, index paths). The index files list only
         # this split's samples (see LitHerbarium._wds_index), so the reader reads
@@ -571,8 +572,14 @@ def create_dali_pipeline(files, labels, crop, size, shard_id, num_shards,
             dont_use_mmap=not use_mmap,
             random_shuffle=is_training, # stagger I/O between ranks; also improves generalisation
         )
-    dali_device  = "cpu" if dali_cpu else "gpu"
-    decoder_device = "cpu" if dali_cpu else "mixed"
+    # Decoding and resizing on CPU (default) avoids multi-GB GPU VRAM spikes on
+    # oversized full-resolution herbarium scans (which otherwise OOM nvJPEG /
+    # GPU resize), while 8 CPU threads decode 400-700 sheets/s — far ahead of
+    # GPU training throughput (~18 sheets/s). Augmentation and normalisation
+    # still run on GPU after the image is downsized.
+    decode_on_cpu  = dali_cpu or cpu_decode
+    dali_device    = "cpu" if decode_on_cpu else "gpu"
+    decoder_device = "cpu" if decode_on_cpu else "mixed"
     pw = size if decoder_device == "mixed" else 0
     ph = size if decoder_device == "mixed" else 0
 
@@ -767,7 +774,313 @@ class TimmModelHierarchical(nn.Module):
 
 
 # ---------------------------------------------------------------------------
+# Optimizer & initialization helpers
+# ---------------------------------------------------------------------------
+
+class _MuonSyncLR(timm.optim.muon.Muon):
+    """timm Muon subclass that syncs group['adamw_lr'] = group['lr'] before each step.
+
+    timm's Muon.step() reads group['adamw_lr'] for 1D/fallback AdamW parameters,
+    while PyTorch LR schedulers only decay group['lr']. Without this sync, biases
+    and norms stay stuck at the initial LR for the entire stage — causing severe
+    rare-class bias drift at large step counts.
+    """
+
+    @torch.no_grad()
+    def step(self, closure=None):
+        for group in self.param_groups:
+            group["adamw_lr"] = group["lr"]
+        return super().step(closure)
+
+
+def _init_prior_bias(model: nn.Module, data: HerbariumData) -> None:
+    """Initialise classifier biases to clamped log-prior probabilities.
+
+    Starts every class at equilibrium (zero mean bias gradient at step 0) instead
+    of 0.0, preventing large negative bias drift on rare species during Stage 1.
+    """
+    def _set_bias(head: nn.Module | None, counts: list[int] | np.ndarray) -> None:
+        if head is None or getattr(head, "bias", None) is None or not len(counts):
+            return
+        c = torch.tensor(counts, dtype=torch.float32)
+        if c.numel() != head.bias.numel():
+            return
+        # Center log-counts around 0 (softmax is shift-invariant) so the prior
+        # relative offsets stay intact regardless of class count C (clamping raw
+        # log(p) at -6 clipped every class to -6 when C >= 400).
+        log_c = c.clamp(min=1.0).log()
+        prior = (log_c - log_c.mean()).clamp(min=-3.0, max=3.0)
+        with torch.no_grad():
+            head.bias.copy_(prior.to(head.bias.device, dtype=head.bias.dtype))
+
+    if isinstance(model, TimmModelHierarchical):
+        _set_bias(model.head_species, data.class_counts)
+        if model.head_genus is not None and data.species_to_genus is not None and len(data.species_to_genus) == len(data.class_counts):
+            g_cnt = np.zeros(data.num_genus, dtype=np.int64)
+            for s_idx, cnt in enumerate(data.class_counts):
+                g_cnt[int(data.species_to_genus[s_idx])] += cnt
+            _set_bias(model.head_genus, g_cnt)
+        if model.head_family is not None and data.species_to_family is not None and len(data.species_to_family) == len(data.class_counts):
+            f_cnt = np.zeros(data.num_family, dtype=np.int64)
+            for s_idx, cnt in enumerate(data.class_counts):
+                f_cnt[int(data.species_to_family[s_idx])] += cnt
+            _set_bias(model.head_family, f_cnt)
+    elif isinstance(model, TimmModel):
+        head = model.head if model.geo_dim else getattr(model.model, "head", None)
+        _set_bias(head, data.class_counts)
+
+
+# ---------------------------------------------------------------------------
 # Lightning module
+# ---------------------------------------------------------------------------
+# On-GPU Newsprint / Drying-Paper Background Augmentation
+# ---------------------------------------------------------------------------
+
+class NewsprintAugmentor(nn.Module):
+    """On-GPU background swap simulating unmounted field specimens pressed on newspaper.
+
+    Pre-renders a small bank of realistic multi-column newspaper & plain drying-paper
+    textures once at init (~0.4s CPU, ~39 MB FP16 VRAM at 640px, persistent=False so
+    zero bytes are added to checkpoints). During stage-2+ training, swaps the cream
+    herbarium paper background on `prob` of each batch using pure PyTorch tensor ops
+    (<0.4 ms/batch, <0.1% training wall-clock overhead).
+    """
+
+    _SNIPPETS = (
+        "REGIONAL AGRICULTURE AND FORESTRY BULLETIN REPORTS CONTINUED SEASONAL RAINFALL ACROSS BASIN PROVINCES.",
+        "Municipal councils convened Tuesday to review transport schedules, market pricing, and port customs updates.",
+        "According to meteorological observers along the coastal highway, morning cloud cover persisted into afternoon.",
+        "Trade representatives confirmed timber and cocoa shipping allocations departing Douala and Libreville this week.",
+        "University researchers published hydrological surveys detailing tributary water levels following heavy storms.",
+        "Parliamentary committees debated infrastructure funding targeting rural feeder roads, clinics, and schools.",
+        "Commercial banks announced revised lending guidelines for smallholder cooperatives ahead of the harvest.",
+        "Cultural societies organized an exhibition of archival photographs, regional textiles, and cartography.",
+        "Aviation authorities updated domestic timetable connections linking provincial airfields with coastal hubs.",
+        "Economic analysts noted steady commodity exports alongside modest increases in regional grain production.",
+    )
+    _HEADLINES = (
+        "REGIONAL TRADE SUMMIT OPENS IN CAPITAL",
+        "HEAVY SEASONAL RAINS SWELL BASIN RIVERS",
+        "PORT SHIPPING VOLUME RISES IN QUARTER",
+        "NEW AGRICULTURAL CO-OPS EXPAND ROUTES",
+        "ASSEMBLY REVIEWS INFRASTRUCTURE BILL",
+        "METEOROLOGICAL OFFICE WEEKLY FORECAST",
+        "PROVINCIAL MARKET & COMMODITY REPORT",
+        "ARCHIVES OPEN BOTANICAL EXHIBITION",
+    )
+
+    def __init__(self, prob: float = 0.10, base_size: int = 640, n_templates: int = 16, seed: int = 42):
+        super().__init__()
+        self.prob = float(prob)
+        bank = self._build_bank(base_size=base_size, n_templates=n_templates, seed=seed)
+        # ImageNet normalization constants matching DALI crop_mirror_normalize exactly.
+        mean = torch.tensor([0.485, 0.456, 0.406], dtype=torch.float32).view(1, 3, 1, 1)
+        std  = torch.tensor([0.229, 0.224, 0.225], dtype=torch.float32).view(1, 3, 1, 1)
+        bank_norm = ((bank - mean) / std).to(torch.float16)
+        self.register_buffer("_bank", bank_norm, persistent=False)
+        self.register_buffer("_mean", mean, persistent=False)
+        self.register_buffer("_std",  std,  persistent=False)
+
+    @staticmethod
+    def _load_font(candidates: tuple[str, ...], size: int):
+        from PIL import ImageFont
+        for p in candidates:
+            if os.path.isfile(p):
+                try:
+                    return ImageFont.truetype(p, size)
+                except Exception:
+                    pass
+        try:
+            return ImageFont.load_default(size=size)
+        except TypeError:
+            return ImageFont.load_default()
+
+    @classmethod
+    def _build_bank(cls, base_size: int, n_templates: int, seed: int) -> torch.Tensor:
+        import random
+        from PIL import Image, ImageDraw
+
+        rng = random.Random(seed + 7919)
+        np_rng = np.random.default_rng(seed + 7919)
+
+        serif_paths = (
+            "/usr/share/fonts/opentype/urw-base35/NimbusRoman-Regular.otf",
+            "/usr/share/fonts/truetype/liberation2/LiberationSerif-Regular.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSerif.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+        )
+        bold_paths = (
+            "/usr/share/fonts/opentype/urw-base35/NimbusSans-Bold.otf",
+            "/usr/share/fonts/opentype/urw-base35/NimbusRoman-Bold.otf",
+            "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        )
+        W = H = 768
+        f_body  = cls._load_font(serif_paths, 12)
+        f_sub   = cls._load_font(bold_paths, 17)
+        f_head  = cls._load_font(bold_paths, 30)
+        f_small = cls._load_font(serif_paths, 10)
+
+        tensors = []
+        # Mix: ~62% realistic broadsheet, ~25% heavy dark tabloid, ~13% plain kraft/drying paper
+        n_plain = max(1, n_templates // 8)
+        n_heavy = max(2, n_templates // 4)
+        for t in range(n_templates):
+            is_plain = (t >= n_templates - n_plain)
+            is_heavy = (not is_plain) and (t >= n_templates - n_plain - n_heavy)
+
+            base_r = rng.randint(204, 228)
+            base_g = base_r - rng.randint(2, 7)
+            base_b = base_r - rng.randint(10, 20)
+            im = Image.new("RGB", (W, H), (base_r, base_g, base_b))
+
+            if not is_plain:
+                draw = ImageDraw.Draw(im)
+                ink_v = rng.randint(18, 38) if is_heavy else rng.randint(56, 92)
+                ink = (ink_v, ink_v, max(0, ink_v - 2))
+                rule_v = min(210, ink_v + 48)
+                rule_col = (rule_v, rule_v, max(0, rule_v - 3))
+
+                draw.line([(22, 34), (W - 22, 34)], fill=ink, width=2)
+                draw.text((24, 18), f"THE DAILY CHRONICLE   |   PAGE {rng.randint(2, 24)}", fill=ink, font=f_small)
+                draw.text((24, 44), rng.choice(cls._HEADLINES), fill=ink, font=f_head)
+                draw.line([(22, 86), (W - 22, 86)], fill=rule_col, width=1)
+
+                n_cols = rng.choice([3, 4])
+                margin, gutter = 22, 12
+                col_w = (W - 2 * margin - (n_cols - 1) * gutter) // n_cols
+                cpl = max(16, int(col_w / 6.2))
+                box_col = rng.randint(0, n_cols - 2) if rng.random() < 0.65 else -1
+                box_y0 = rng.randint(220, 440)
+                box_y1 = box_y0 + rng.randint(120, 190)
+
+                for c in range(n_cols):
+                    x0 = margin + c * (col_w + gutter)
+                    if c > 0:
+                        draw.line([(x0 - gutter // 2, 92), (x0 - gutter // 2, H - 22)], fill=rule_col, width=1)
+                    y = 96
+                    if rng.random() < 0.7:
+                        draw.text((x0, y), rng.choice(cls._HEADLINES)[:22], fill=ink, font=f_sub)
+                        y += 24
+                    while y < H - 30:
+                        if box_col >= 0 and c in (box_col, box_col + 1) and (box_y0 - 12 <= y <= box_y1 + 16):
+                            y = box_y1 + 18
+                            continue
+                        if rng.random() < 0.09 and y < H - 100:
+                            draw.line([(x0, y + 4), (x0 + col_w, y + 4)], fill=rule_col, width=1)
+                            draw.text((x0, y + 10), rng.choice(cls._HEADLINES)[:20], fill=ink, font=f_sub)
+                            y += 34
+                            continue
+                        line = ""
+                        for w in rng.choice(cls._SNIPPETS).split():
+                            if len(line) + len(w) + 1 <= cpl:
+                                line = (line + " " + w).strip()
+                            else:
+                                draw.text((x0, y), line, fill=ink, font=f_body)
+                                y += 14
+                                line = w
+                                if y >= H - 30:
+                                    break
+                        if line and y < H - 30:
+                            draw.text((x0, y), line, fill=ink, font=f_body)
+                            y += 17
+
+                if box_col >= 0:
+                    bx0 = margin + box_col * (col_w + gutter)
+                    bx1 = bx0 + 2 * col_w + gutter
+                    arr_tmp = np.asarray(im, dtype=np.uint8).copy()
+                    yy, xx = np.mgrid[0:(box_y1 - box_y0), 0:(bx1 - bx0)]
+                    grad = 128 + 32 * np.sin(xx / 32.0 + t) * np.cos(yy / 28.0) + 16 * ((xx % 4 == 0) & (yy % 4 == 0))
+                    grad = np.clip(grad, 65, 200).astype(np.uint8)
+                    arr_tmp[box_y0:box_y1, bx0:bx1] = np.stack([grad, grad - 2, grad - 6], axis=2)
+                    im = Image.fromarray(arr_tmp)
+
+            arr = np.asarray(im.resize((base_size, base_size), Image.Resampling.BILINEAR), dtype=np.float32)
+            arr += np_rng.normal(0.0, 4.5, size=(base_size, base_size, 1)).astype(np.float32)
+            # Subtle center fold crease shadow
+            fold_y = base_size // 2 + rng.randint(-base_size // 8, base_size // 8)
+            yy = np.arange(base_size, dtype=np.float32)[:, None, None]
+            arr -= 12.0 * np.exp(-0.5 * ((yy - fold_y) / 10.0) ** 2)
+            arr = np.clip(arr, 0.0, 255.0) / 255.0
+            tensors.append(torch.from_numpy(arr.transpose(2, 0, 1)))  # [3, H, W]
+
+        return torch.stack(tensors, dim=0)  # [N, 3, H, W]
+
+    @torch.no_grad()
+    def forward(self, image: torch.Tensor) -> torch.Tensor:
+        if self.prob <= 0.0:
+            return image
+        B, _C, H, W = image.shape
+        device = image.device
+        pick = torch.rand(B, device=device) < self.prob
+        if not bool(pick.any()):
+            return image
+        sel = torch.nonzero(pick, as_tuple=False).squeeze(-1)
+        x = image.index_select(0, sel).float()  # [K, 3, H, W]
+        K = x.shape[0]
+
+        mean = self._mean.to(device=device, dtype=torch.float32)
+        std  = self._std.to(device=device, dtype=torch.float32)
+        rgb  = (x * std + mean).clamp(0.0, 1.0)
+
+        # Luminance and chroma (pure GPU, zero CPU sync)
+        lum = 0.299 * rgb[:, 0:1] + 0.587 * rgb[:, 1:2] + 0.114 * rgb[:, 2:3]
+        chroma = rgb.amax(dim=1, keepdim=True) - rgb.amin(dim=1, keepdim=True)
+
+        # Estimate each sheet's cream/white paper RGB from bright low-chroma pixels
+        paper_seed = (lum > 0.60) & (chroma < 0.16)
+        seed_frac = paper_seed.float().mean(dim=(1, 2, 3))  # [K]
+        valid = seed_frac >= 0.12  # skip heavily inverted/solarized trivial-aug sheets
+        if not bool(valid.any()):
+            return image
+
+        # Restrict to valid sheets so dark/inverted sheets stay untouched
+        if not bool(valid.all()):
+            sel = sel[valid]
+            x = x[valid]
+            rgb = rgb[valid]
+            lum = lum[valid]
+            chroma = chroma[valid]
+            paper_seed = paper_seed[valid]
+            K = x.shape[0]
+
+        w_seed = paper_seed.float()
+        denom = w_seed.sum(dim=(2, 3), keepdim=True).clamp(min=1.0)
+        paper_rgb = (rgb * w_seed).sum(dim=(2, 3), keepdim=True) / denom  # [K, 3, 1, 1]
+        paper_lum = 0.299 * paper_rgb[:, 0:1] + 0.587 * paper_rgb[:, 1:2] + 0.114 * paper_rgb[:, 2:3]
+
+        d_paper = torch.sqrt(((rgb - paper_rgb) ** 2).sum(dim=1, keepdim=True).clamp(min=1e-8))
+        paper_bin = ((d_paper < 0.15) & (lum > (paper_lum - 0.16)) & (chroma < 0.18)).float()
+
+        # Morphological opening (erode -> dilate via max_pool2d) removes small bright petal/leaf highlights
+        # while preserving the connected sheet background.
+        eroded = -torch.nn.functional.max_pool2d(-paper_bin, kernel_size=5, stride=1, padding=2)
+        opened = torch.nn.functional.max_pool2d(eroded, kernel_size=5, stride=1, padding=2)
+
+        # Smooth halo-free foreground alpha (1 = plant specimen, 0 = background paper)
+        soft_fg = ((d_paper - 0.06) / 0.10).clamp(0.0, 1.0)
+        alpha = torch.where(opened > 0.5, soft_fg * 0.25, torch.ones_like(soft_fg))
+        alpha = torch.nn.functional.avg_pool2d(alpha, kernel_size=3, stride=1, padding=1).clamp(0.0, 1.0)
+
+        # Sample random newsprint templates + random flip/90-deg rotation
+        idx = torch.randint(0, self._bank.shape[0], (K,), device=device)
+        bg = self._bank.index_select(0, idx).to(device=device, dtype=torch.float32)
+        if bg.shape[2] != H or bg.shape[3] != W:
+            bg = torch.nn.functional.interpolate(bg, size=(H, W), mode="bilinear", align_corners=False)
+        if torch.rand((), device=device).item() < 0.5:
+            bg = torch.flip(bg, dims=[3])
+        if torch.rand((), device=device).item() < 0.5:
+            bg = torch.flip(bg, dims=[2])
+        if H == W and torch.rand((), device=device).item() < 0.5:
+            bg = bg.transpose(2, 3)
+
+        comp = (alpha * x + (1.0 - alpha) * bg).to(dtype=image.dtype)
+        out = image.clone()
+        out.index_copy_(0, sel, comp)
+        return out
+
+
 # ---------------------------------------------------------------------------
 
 class LitHerbarium(pl.LightningModule):
@@ -780,11 +1093,18 @@ class LitHerbarium(pl.LightningModule):
         self.model  = model
         self.data   = data
         self.config = config
+        self.stage  = 1
         self.lr     = config["stage1_lr"]
         self.t_max  = config["stage1_epochs"]
         self.hierarchical = config.get("hierarchical", False)
         self.use_location = config.get("use_location", False)
         self.aum = bool(config.get("aum", True))
+        np_prob = float(config.get("aug_newsprint_prob", 0.0))
+        self._newsprint_aug = (
+            NewsprintAugmentor(prob=np_prob, base_size=int(config.get("image_sz", 640)),
+                               seed=int(config.get("seed", 42)))
+            if np_prob > 0.0 else None
+        )
 
         # DALI hands us the sample INDEX rather than the class whenever anything
         # needs to be attributed back to an individual specimen — the geo lookup,
@@ -911,15 +1231,21 @@ class LitHerbarium(pl.LightningModule):
         self._cal_targets: list = []
 
         if self.hierarchical:
-            # Register lookup tensors as buffers so they move to GPU automatically
-            if data.species_to_genus is not None and data.num_genus >= 2:
+            # Register lookup tensors as buffers so they move to GPU automatically.
+            # Only create auxiliary criteria/metrics when the corresponding head
+            # actually exists on the model (heads with weight <= 0 are omitted so
+            # DDP never has unused parameters).
+            raw_model = model._orig_mod if hasattr(model, "_orig_mod") else model
+            has_genus_head  = getattr(raw_model, "head_genus",  None) is not None
+            has_family_head = getattr(raw_model, "head_family", None) is not None
+            if has_genus_head and data.species_to_genus is not None and data.num_genus >= 2:
                 self.register_buffer("species_to_genus", data.species_to_genus)
                 self.criterion_genus = nn.CrossEntropyLoss(label_smoothing=self.label_smoothing)
                 self.train_metrics_genus = _metrics(data.num_genus, "train_genus_")
                 self.valid_metrics_genus = _metrics(data.num_genus, "val_genus_")
             else:
                 self.species_to_genus = None
-            if data.species_to_family is not None and data.num_family >= 2:
+            if has_family_head and data.species_to_family is not None and data.num_family >= 2:
                 self.register_buffer("species_to_family", data.species_to_family)
                 self.criterion_family = nn.CrossEntropyLoss(label_smoothing=self.label_smoothing)
                 self.train_metrics_family = _metrics(data.num_family, "train_family_")
@@ -973,6 +1299,13 @@ class LitHerbarium(pl.LightningModule):
         }
 
     def on_save_checkpoint(self, checkpoint):
+        # Strip torch.compile's _orig_mod. segment so every saved checkpoint uses
+        # canonical uncompiled keys (compatible with identify_herbarium.py,
+        # score_ood.py, and both compiled/uncompiled resumes).
+        if "state_dict" in checkpoint and any("._orig_mod." in k for k in checkpoint["state_dict"]):
+            checkpoint["state_dict"] = {
+                k.replace("._orig_mod.", "."): v for k, v in checkpoint["state_dict"].items()
+            }
         checkpoint["nameslist"] = self._nameslist_payload
         checkpoint["excluded_species"] = self._excluded_payload
         checkpoint["class_counts"] = self._class_counts_payload
@@ -1105,6 +1438,15 @@ class LitHerbarium(pl.LightningModule):
         batch = cfg["batch_size"]
         world = self.trainer.world_size
 
+        # Release any prior-stage DALI iterators/pipelines before creating new ones,
+        # otherwise multi-hundred-shard WebDataset packs keep both stages' .tar file
+        # descriptors open simultaneously and can trip the 1024 soft FD limit.
+        if getattr(self, "train_loader", None) is not None or getattr(self, "val_loader", None) is not None:
+            self.train_loader = None
+            self.val_loader = None
+            self.test_loader = None
+            gc.collect()
+
         # Truncate training data so total is divisible by batch_size × world_size.
         # This guarantees every DDP rank's DALI shard has exactly the same number
         # of complete batches — unequal batch counts cause one rank to exit the
@@ -1147,6 +1489,7 @@ class LitHerbarium(pl.LightningModule):
 
         prefetch = max(1, int(cfg.get("prefetch_queue", 2)))
         use_mmap = bool(cfg.get("use_mmap", False))
+        cpu_decode = bool(cfg.get("dali_cpu_decode", True))
         # DALI defaults to seed=-1, i.e. a fresh random seed per process: without
         # this, shuffle order and every TrivialAugment draw differ between runs no
         # matter what seed_everything() was given. That silently breaks the one
@@ -1160,8 +1503,8 @@ class LitHerbarium(pl.LightningModule):
                 device_id=self.local_rank, shard_id=self.global_rank,
                 num_shards=world, file_root=self.data.imagepath,
                 files=train_files, labels=train_dali_labels, wds=wds_train,
-                crop=sz, size=sz, dali_cpu=False, is_training=True,
-                use_mmap=use_mmap, seed=dali_seed,
+                crop=sz, size=sz, dali_cpu=False, cpu_decode=cpu_decode,
+                is_training=True, use_mmap=use_mmap, seed=dali_seed,
                 scale_jitter=float(cfg.get("aug_scale_jitter", 1.0)),
                 random_crop=bool(cfg.get("aug_random_crop", False)),
                 prefetch_queue_depth=prefetch,
@@ -1179,8 +1522,8 @@ class LitHerbarium(pl.LightningModule):
                 device_id=self.local_rank, shard_id=self.global_rank,
                 num_shards=world, file_root=self.data.imagepath,
                 files=self.data.valid_files, labels=valid_dali_labels, wds=wds_valid,
-                crop=sz, size=sz, dali_cpu=False, is_training=False,
-                use_mmap=use_mmap, seed=dali_seed,
+                crop=sz, size=sz, dali_cpu=False, cpu_decode=cpu_decode,
+                is_training=False, use_mmap=use_mmap, seed=dali_seed,
                 prefetch_queue_depth=prefetch,
             )
             # PARTIAL, not FILL. The reader pads the final batch (pad_last_batch=True
@@ -1195,23 +1538,21 @@ class LitHerbarium(pl.LightningModule):
             self._log(f"ERROR building val DALI pipeline: {exc}")
             raise
 
-        # Held-out test pipeline (--test-split). Built here so it shares the DALI
-        # device/seed setup, but it is never handed to the Trainer: no callback,
-        # no early stopping and no temperature fit can see it. PARTIAL rather than
-        # FILL because a reported test number must not double-count the samples
-        # DALI pads the final batch with.
+        # Held-out test pipeline (--test-split). Built on rank 0 ONLY with
+        # num_shards=1 so post-training evaluation scores 100% of the held-out
+        # test set (not 1/world under DDP) and never enters the Trainer.
         self.test_loader = None
-        if getattr(self.data, "test_files", None):
+        if getattr(self.data, "test_files", None) and self.global_rank == 0:
             test_dali_labels = (list(range(len(self.data.test_files)))
                                 if self._index_batches else self.data.test_labels)
             try:
                 pipe = create_dali_pipeline(
                     batch_size=batch, num_threads=cfg["num_workers"],
-                    device_id=self.local_rank, shard_id=self.global_rank,
-                    num_shards=world, file_root=self.data.imagepath,
+                    device_id=self.local_rank, shard_id=0,
+                    num_shards=1, file_root=self.data.imagepath,
                     files=self.data.test_files, labels=test_dali_labels, wds=wds_test,
-                    crop=sz, size=sz, dali_cpu=False, is_training=False,
-                    use_mmap=use_mmap, seed=dali_seed,
+                    crop=sz, size=sz, dali_cpu=False, cpu_decode=cpu_decode,
+                    is_training=False, use_mmap=use_mmap, seed=dali_seed,
                     prefetch_queue_depth=prefetch,
                 )
                 self.test_loader = DALIClassificationIterator(
@@ -1255,7 +1596,8 @@ class LitHerbarium(pl.LightningModule):
         self._cal_targets = []
 
     def on_train_epoch_end(self):
-        self.log_dict(self.train_metrics.compute(), prog_bar=True, logger=True, sync_dist=True)
+        tr_res = self.train_metrics.compute()
+        self.log_dict(tr_res, prog_bar=True, logger=True, sync_dist=True)
         self.train_metrics.reset()
         if self.hierarchical:
             if hasattr(self, "train_metrics_genus"):
@@ -1264,9 +1606,21 @@ class LitHerbarium(pl.LightningModule):
             if hasattr(self, "train_metrics_family"):
                 self.log_dict(self.train_metrics_family.compute(), logger=True, sync_dist=True)
                 self.train_metrics_family.reset()
+        # Print plain-text epoch summary HERE (after compute/log_dict) rather than
+        # in Callback.on_train_epoch_end, which Lightning runs *before* the module
+        # hook — causing callback_metrics to hold the previous epoch's accuracy.
+        if not sys.stdout.isatty() and self.trainer.is_global_zero:
+            m = self.trainer.callback_metrics
+            parts = [f"epoch {self.current_epoch} train complete"]
+            if "train_loss_epoch" in m:
+                parts.append(f"loss={float(m['train_loss_epoch']):.4f}")
+            if "train_Accuracy" in tr_res:
+                parts.append(f"acc={float(tr_res['train_Accuracy']):.3f}")
+            print("  " + "  ".join(parts), flush=True)
 
     def on_validation_epoch_end(self):
-        self.log_dict(self.valid_metrics.compute(), prog_bar=True, logger=True, sync_dist=True)
+        val_res = self.valid_metrics.compute()
+        self.log_dict(val_res, prog_bar=True, logger=True, sync_dist=True)
         self.valid_metrics.reset()
         if self.hierarchical:
             if hasattr(self, "valid_metrics_genus"):
@@ -1275,6 +1629,16 @@ class LitHerbarium(pl.LightningModule):
             if hasattr(self, "valid_metrics_family"):
                 self.log_dict(self.valid_metrics_family.compute(), logger=True, sync_dist=True)
                 self.valid_metrics_family.reset()
+        if not sys.stdout.isatty() and self.trainer.is_global_zero:
+            m = self.trainer.callback_metrics
+            parts = [f"epoch {self.current_epoch} val complete"]
+            if "valid_loss" in m:
+                parts.append(f"val_loss={float(m['valid_loss']):.4f}")
+            if "val_Accuracy" in val_res:
+                parts.append(f"val_acc={float(val_res['val_Accuracy']):.4f}")
+            if "val_Top5" in val_res:
+                parts.append(f"val_top5={float(val_res['val_Top5']):.4f}")
+            print("  " + "  ".join(parts), flush=True)
 
     def train_dataloader(self): return self.train_loader
     def val_dataloader(self):   return self.val_loader
@@ -1282,18 +1646,141 @@ class LitHerbarium(pl.LightningModule):
     def forward(self, x): return self.model(x)
 
     def configure_optimizers(self):
-        trainable = list(filter(lambda p: p.requires_grad, self.model.parameters()))
-        self.optimizer = timm.optim.create_optimizer_v2(trainable, opt="nadamuon", lr=self.lr)
-        self.scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-            self.optimizer, T_max=self.t_max, eta_min=self.config["min_lr"])
-        return {"optimizer": self.optimizer, "lr_scheduler": self.scheduler}
+        wd = float(self.config.get("weight_decay", 0.01))
+        min_lr = float(self.config.get("min_lr", 1e-6))
+        head_mult = float(self.config.get("head_lr_mult", 3.0))
+
+        def _is_head(name: str) -> bool:
+            parts = name.split(".")
+            return any(p == "head" or p.startswith(("head_", "geo_mlp")) for p in parts)
+
+        def _is_embed(name: str) -> bool:
+            return any(k in name for k in ("patch_embed", "pos_embed", "cls_token", "reg_token", "mask_token"))
+
+        if self.stage == 1:
+            # Linear-probe warm-up: plain AdamW with standard beta2=0.999 and weight decay
+            # on 2D weights so rare species aren't forgotten between sightings.
+            decay, no_decay = [], []
+            for _n, p in self.model.named_parameters():
+                if not p.requires_grad:
+                    continue
+                (decay if p.ndim >= 2 else no_decay).append(p)
+            groups = []
+            if decay:
+                groups.append({"params": decay, "lr": self.lr, "weight_decay": wd})
+            if no_decay:
+                groups.append({"params": no_decay, "lr": self.lr, "weight_decay": 0.0})
+            self.optimizer = torch.optim.AdamW(groups, lr=self.lr, betas=(0.9, 0.999))
+            self.scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+                self.optimizer, T_max=max(1, self.t_max), eta_min=min_lr)
+            return {"optimizer": self.optimizer, "lr_scheduler": self.scheduler}
+
+        # Stage 2+: Muon (AdaMuon + Nesterov) on 2D backbone blocks, AdamW fallback
+        # (betas=(0.9, 0.999), synced LR decay) on embeddings, norms, biases, and
+        # classification heads (with higher LR multiplier on heads).
+        # Optional ViT layer-wise LR decay (--layer-decay < 1.0) keeps early
+        # low-level blocks gentler while top blocks adapt faster.
+        layer_decay = float(self.config.get("layer_decay", 1.0))
+        num_blocks = 0
+        if 0.0 < layer_decay < 1.0:
+            for n, p in self.model.named_parameters():
+                if not p.requires_grad or _is_head(n):
+                    continue
+                m_blk = re.search(r"(?:^|\.)blocks\.(\d+)\.", n)
+                if m_blk:
+                    num_blocks = max(num_blocks, int(m_blk.group(1)) + 1)
+
+        def _bb_layer_scale(name: str) -> float:
+            if not (0.0 < layer_decay < 1.0) or num_blocks == 0:
+                return 1.0
+            if _is_embed(name):
+                lid = 0
+            else:
+                m_blk = re.search(r"(?:^|\.)blocks\.(\d+)\.", name)
+                lid = (int(m_blk.group(1)) + 1) if m_blk else (num_blocks + 1)
+            return layer_decay ** (num_blocks + 1 - lid)
+
+        # Bucket parameters by (kind, lr_scale) so layer_decay=1.0 produces the
+        # exact minimal 5 groups while layer_decay<1.0 assigns per-block scales.
+        buckets: dict[tuple[str, float], list[torch.nn.Parameter]] = {}
+        for n, p in self.model.named_parameters():
+            if not p.requires_grad:
+                continue
+            if _is_head(n):
+                key = ("hd_decay" if p.ndim >= 2 else "hd_nod", head_mult)
+            elif p.ndim >= 2 and not _is_embed(n):
+                key = ("bb_muon", _bb_layer_scale(n))
+            elif p.ndim >= 2:
+                key = ("bb_adamw_decay", _bb_layer_scale(n))
+            else:
+                key = ("bb_adamw_nod", _bb_layer_scale(n))
+            buckets.setdefault(key, []).append(p)
+
+        groups = []
+        for (kind, scale), params in buckets.items():
+            glr = self.lr * scale
+            if kind == "bb_muon":
+                groups.append({"params": params, "lr": glr, "weight_decay": wd, "use_fallback": False})
+            elif kind in ("bb_adamw_decay", "hd_decay"):
+                groups.append({"params": params, "lr": glr, "adamw_lr": glr,
+                               "weight_decay": wd, "use_fallback": True, "betas": (0.9, 0.999)})
+            else:
+                groups.append({"params": params, "lr": glr, "adamw_lr": glr,
+                               "weight_decay": 0.0, "use_fallback": True, "betas": (0.9, 0.999)})
+
+        self.optimizer = _MuonSyncLR(
+            groups,
+            lr=self.lr,
+            weight_decay=wd,
+            momentum=0.9,
+            nesterov=True,
+            algo="adamuon",
+            betas=(0.9, 0.95),
+        )
+
+        # Step-wise linear warmup + step-wise cosine decay (interval="step").
+        # Avoids the abrupt 3.3x epoch-1 LR jump of epoch-level LinearLR warmup
+        # that caused a reproducible Stage-2 Epoch 1 validation dip.
+        accum = max(1, int(getattr(self.trainer, "accumulate_grad_batches", 1)))
+        if getattr(self, "train_loader", None) is not None and len(self.train_loader) > 0:
+            steps_per_epoch = max(1, math.ceil(len(self.train_loader) / accum))
+        else:
+            est = int(getattr(self.trainer, "estimated_stepping_batches", 0) or 0)
+            steps_per_epoch = max(1, est // max(1, self.t_max))
+        total_steps = max(1, steps_per_epoch * max(1, self.t_max))
+        warmup_ep = float(self.config.get("warmup_epochs", 1.0))
+        warmup_steps = (
+            int(round(warmup_ep * steps_per_epoch))
+            if (warmup_ep > 0.0 and self.t_max >= 5 and warmup_ep < self.t_max)
+            else 0
+        )
+        start_factor = 0.05
+        min_factor = min(1.0, min_lr / max(self.lr, 1e-12))
+
+        def _lr_mult(step: int) -> float:
+            if warmup_steps > 0 and step < warmup_steps:
+                frac = step / max(1, warmup_steps)
+                return start_factor + (1.0 - start_factor) * frac
+            decay_steps = max(1, total_steps - warmup_steps)
+            progress = min(1.0, max(0.0, (step - warmup_steps) / decay_steps))
+            cos_val = 0.5 * (1.0 + math.cos(math.pi * progress))
+            return min_factor + (1.0 - min_factor) * cos_val
+
+        self.scheduler = torch.optim.lr_scheduler.LambdaLR(self.optimizer, lr_lambda=_lr_mult)
+        return {
+            "optimizer": self.optimizer,
+            "lr_scheduler": {"scheduler": self.scheduler, "interval": "step", "frequency": 1},
+        }
 
     def set_stage2(self, lr, t_max):
+        self.stage = 2
         self.lr    = lr
         self.t_max = t_max
 
     def _step(self, batch, split: str = "train"):
         image = batch[0]["data"]
+        if split == "train" and self.stage >= 2 and self._newsprint_aug is not None:
+            image = self._newsprint_aug(image)
         raw   = batch[0]["label"].squeeze(-1).long()
         idx   = None
         lut = getattr(self, "_wds_map", {}).get(split)
@@ -1366,8 +1853,10 @@ class LitHerbarium(pl.LightningModule):
                 getattr(self, "train_metrics_family", None))
         else:
             self.train_metrics.update(outputs, target)
-        self.log("train_loss", loss, on_step=True, on_epoch=True, prog_bar=True,
+        self.log("train_loss_step", loss, on_step=True, on_epoch=False, prog_bar=True,
                  logger=True, sync_dist=False)
+        self.log("train_loss_epoch", loss, on_step=False, on_epoch=True, prog_bar=False,
+                 logger=True, sync_dist=True)
         return loss
 
     def validation_step(self, batch, batch_idx):
@@ -1384,10 +1873,6 @@ class LitHerbarium(pl.LightningModule):
                 getattr(self, "valid_metrics_family", None))
         else:
             self.valid_metrics.update(outputs, target)
-        # Stash species logits + targets (CPU) to fit the temperature later.
-        species_logits = outputs["species"] if isinstance(outputs, dict) else outputs
-        self._cal_logits.append(species_logits.detach().float().cpu())
-        self._cal_targets.append(target.detach().cpu())
         self.log("valid_loss", loss, on_epoch=True, prog_bar=True, logger=True, sync_dist=True)
 
     @torch.no_grad()
@@ -1423,9 +1908,15 @@ class LitHerbarium(pl.LightningModule):
             except Exception:
                 pass
         n = 0
+        use_bf16 = (self.device.type == "cuda"
+                    and "bf16" in str(self.config.get("precision", "bf16-mixed")))
         try:
             for batch in loader:
-                _loss, outputs, target, _idx = self._step(batch, split=split)
+                if use_bf16:
+                    with torch.autocast("cuda", dtype=torch.bfloat16):
+                        _loss, outputs, target, _idx = self._step(batch, split=split)
+                else:
+                    _loss, outputs, target, _idx = self._step(batch, split=split)
                 logits = outputs["species"] if isinstance(outputs, dict) else outputs
                 self._cal_logits.append(logits.detach().float().cpu())
                 self._cal_targets.append(target.detach().cpu())
@@ -1505,9 +1996,17 @@ def _score_logits(logits: torch.Tensor, targets: torch.Tensor,
 
 
 class _TextProgressCallback(pl.Callback):
-    """Plain newline-terminated progress for pipe / webui output (no tqdm)."""
+    """Plain newline-terminated batch progress for pipe / webui output (no tqdm).
+
+    Epoch-complete summaries are printed in LitHerbarium.on_train_epoch_end /
+    on_validation_epoch_end after metrics are computed (Lightning invokes
+    Callback epoch-end hooks before module hooks, so reading callback_metrics
+    here would print the previous epoch's accuracy).
+    """
 
     def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
+        if not trainer.is_global_zero:
+            return
         n = trainer.num_training_batches
         interval = max(1, n // 10)          # ~10% progress updates
         if (batch_idx + 1) % interval == 0 or batch_idx + 1 == n:
@@ -1521,29 +2020,44 @@ class _TextProgressCallback(pl.Callback):
 
     def on_validation_batch_end(self, trainer, pl_module, outputs, batch, batch_idx,
                                 dataloader_idx=0):
+        if not trainer.is_global_zero:
+            return
         n = trainer.num_val_batches[0] if trainer.num_val_batches else 0
         interval = max(1, n // 5) if n else 1   # fewer val updates
         if (batch_idx + 1) % interval == 0 or batch_idx + 1 == n:
             pct = 100 * (batch_idx + 1) // n if n else 0
             print(f"  val    epoch {trainer.current_epoch}  {pct:3d}%", flush=True)
 
-    def on_train_epoch_end(self, trainer, pl_module):
-        m = trainer.callback_metrics
-        parts = [f"epoch {trainer.current_epoch} train complete"]
-        if "train_loss_epoch" in m:
-            parts.append(f"loss={float(m['train_loss_epoch']):.4f}")
-        if "train_Accuracy" in m:
-            parts.append(f"acc={float(m['train_Accuracy']):.3f}")
-        print("  " + "  ".join(parts), flush=True)
+
+class _StopFileCallback(pl.Callback):
+    """Graceful early stop via a sentinel file (<output_dir>/STOP).
+
+    Touching <output_dir>/STOP ends the current stage cleanly after the next
+    validation epoch instead of killing the process mid-run, so post-training
+    temperature calibration, held-out test scoring and wandb.finish() still run.
+    Broadcasts across DDP ranks so every rank stops on the same epoch.
+    """
+
+    def __init__(self, stop_file: Path):
+        self.stop_file = Path(stop_file)
 
     def on_validation_epoch_end(self, trainer, pl_module):
-        m = trainer.callback_metrics
-        parts = [f"epoch {trainer.current_epoch} val complete"]
-        if "valid_loss" in m:
-            parts.append(f"val_loss={float(m['valid_loss']):.4f}")
-        if "val_Accuracy" in m:
-            parts.append(f"val_acc={float(m['val_Accuracy']):.3f}")
-        print("  " + "  ".join(parts), flush=True)
+        found = self.stop_file.exists() if trainer.is_global_zero else False
+        if trainer.world_size > 1:
+            found = bool(trainer.strategy.broadcast(found, src=0))
+        if found:
+            trainer.should_stop = True
+            if trainer.is_global_zero:
+                print(f"  STOP sentinel detected ({self.stop_file}); "
+                      f"finishing cleanly after epoch {trainer.current_epoch}.",
+                      flush=True)
+
+    def on_fit_end(self, trainer, pl_module):
+        if trainer.is_global_zero and self.stop_file.exists():
+            try:
+                self.stop_file.unlink()
+            except OSError:
+                pass
 
 
 def build_trainer(config: dict, output_dir: Path, logger, callbacks: list,
@@ -1552,17 +2066,20 @@ def build_trainer(config: dict, output_dir: Path, logger, callbacks: list,
     # initialises its own CUDA context cleanly — no fork-inherited state,
     # no shared DALI CUDA handles, no stdout pipe contention.
     # torch.compile is disabled for multi-GPU (no AccumulateGrad stream mismatch).
-    hierarchical = config.get("hierarchical", False)
+    # Hierarchical heads with weight <= 0 are omitted at model construction, so
+    # every active parameter receives gradients and find_unused_parameters=False
+    # avoids an extra autograd-graph traversal on every iteration.
     if num_gpus > 1:
-        strategy = DDPStrategy(find_unused_parameters=hierarchical)
+        strategy = DDPStrategy(find_unused_parameters=False)
     else:
         strategy = "auto"
+    callbacks = list(callbacks) + [_StopFileCallback(output_dir / "STOP")]
     # Disable tqdm when stdout is not a TTY (e.g. webui subprocess pipe).
     # tqdm writes \r-terminated lines; pipe readers split on \n so updates
     # never arrive.  Use our _TextProgressCallback for plain-text progress.
     enable_pb = sys.stdout.isatty()
     if not enable_pb:
-        callbacks = list(callbacks) + [_TextProgressCallback()]
+        callbacks.append(_TextProgressCallback())
     return Trainer(
         max_epochs=epochs,
         accelerator="gpu",
@@ -1583,20 +2100,24 @@ def build_trainer(config: dict, output_dir: Path, logger, callbacks: list,
 def _align_compile_prefix(live: dict, state_dict: dict) -> dict:
     """Reconcile the `_orig_mod.` prefix torch.compile inserts into key names.
 
-    A run with --no-compile writes `model.model.blocks...`; a compiled run wants
-    `model._orig_mod.model.blocks...`. The names differ only by that segment, so
-    load_state_dict(strict=False) matches nothing at all and reports success.
+    Handles both whole-model compilation (`model._orig_mod.*`) and submodule
+    backbone compilation (`model.backbone._orig_mod.*` / `model.model._orig_mod.*`)
+    by matching every checkpoint key to its canonical (uncompiled) name in `live`.
     """
-    ck_compiled   = any("._orig_mod." in k for k in state_dict)
-    live_compiled = any("._orig_mod." in k for k in live)
-    if ck_compiled and not live_compiled:
-        print("  checkpoint was written by a compiled run; stripping _orig_mod. prefix")
-        return {k.replace("._orig_mod.", "."): v for k, v in state_dict.items()}
-    if live_compiled and not ck_compiled:
-        print("  checkpoint predates torch.compile wrapping; inserting _orig_mod. prefix")
-        return {k.replace("model.", "model._orig_mod.", 1) if k.startswith("model.") else k: v
-                for k, v in state_dict.items()}
-    return state_dict
+    if not any("._orig_mod." in k for k in state_dict) and not any("._orig_mod." in k for k in live):
+        return state_dict
+    live_canon = {k.replace("._orig_mod.", "."): k for k in live}
+    out = {}
+    renamed = 0
+    for k, v in state_dict.items():
+        canon = k.replace("._orig_mod.", ".")
+        target = live_canon.get(canon, canon)
+        if target != k:
+            renamed += 1
+        out[target] = v
+    if renamed:
+        print(f"  aligned {renamed} state_dict keys for torch.compile (_orig_mod.)")
+    return out
 
 
 def _align_backbone_prefix(live: dict, state_dict: dict) -> dict:
@@ -1610,13 +2131,13 @@ def _align_backbone_prefix(live: dict, state_dict: dict) -> dict:
     for --init-from, after the heads are dropped: a flat model's classifier is
     `model.model.head`, which must not land in the backbone.
     """
-    pat = re.compile(r"^model\.(_orig_mod\.)?(model|backbone)\.")
-    want = next((m.group(2) for m in map(pat.match, live) if m), None)
-    have = next((m.group(2) for m in map(pat.match, state_dict) if m), None)
+    pat = re.compile(r"^model\.(?:_orig_mod\.)?(model|backbone)\.(?:_orig_mod\.)?")
+    want = next((m.group(1) for m in map(pat.match, live) if m), None)
+    have = next((m.group(1) for m in map(pat.match, state_dict) if m), None)
     if want is None or have is None or want == have:
         return state_dict
     print(f"  checkpoint backbone is under model.{have}., this model's under model.{want}.: renaming")
-    return {pat.sub(lambda m: f"model.{m.group(1) or ''}{want}.", k): v for k, v in state_dict.items()}
+    return {pat.sub(f"model.{want}.", k): v for k, v in state_dict.items()}
 
 
 def _load_compatible_state_dict(module, state_dict: dict) -> None:
@@ -1756,54 +2277,74 @@ def train(config: dict):
             print(f"  [warn] the pack stores sheets at {packed} px but training asks for {need} px: "
                   f"they will be upscaled. Re-pack with pack_shards.py --max-side {need} or more.")
 
-    # Sidecar listing every file dropped as unusable, so a bad download can be
-    # re-fetched (or marked hasfile=False) instead of being rediscovered by the
-    # next run. Written only when there is something to report.
-    if getattr(data, "bad_images", None):
-        bad_path = output_dir / "unreadable_images.json"
-        bad_path.write_text(json.dumps(
-            {Path(k).name: v for k, v in sorted(data.bad_images.items())}, indent=2))
-        print(f"Saved unreadable-image list ({len(data.bad_images)}) → {bad_path}")
-
-    # Save nameslist for the identify step
+    # Sidecars — rank 0 only so DDP worker processes never race on disk writes.
     nameslist_path = output_dir / "nameslist.json"
-    if data.hierarchical:
-        nameslist_data = {"species": data.nameslist,
-                          "genus": data.genus_nameslist,
-                          "family": data.family_nameslist}
-    else:
-        nameslist_data = data.nameslist
-    nameslist_path.write_text(json.dumps(nameslist_data, indent=2))
-    print(f"Saved nameslist ({data.num_classes} classes) → {nameslist_path}")
-
-    # Sidecar: taxa present in the data but dropped by the sparse filter. Lets
-    # the identify step / UI tell the end user which species the model can't
-    # predict (same info is embedded in each checkpoint too).
     excluded_path = output_dir / "excluded_species.json"
-    excluded_path.write_text(json.dumps({
-        "rank": getattr(data, "excluded_rank", "species"),
-        "threshold": config.get("sparse_threshold", 5),
-        "taxa": getattr(data, "excluded_species", {}),
-    }, indent=2))
-    print(f"Saved excluded list ({len(getattr(data, 'excluded_species', {}))} "
-          f"taxa below threshold) → {excluded_path}")
+    if local_rank == 0:
+        # Sidecar listing every file dropped as unusable, so a bad download can be
+        # re-fetched (or marked hasfile=False) instead of being rediscovered by the
+        # next run. Written only when there is something to report.
+        if getattr(data, "bad_images", None):
+            bad_path = output_dir / "unreadable_images.json"
+            bad_path.write_text(json.dumps(
+                {Path(k).name: v for k, v in sorted(data.bad_images.items())}, indent=2))
+            print(f"Saved unreadable-image list ({len(data.bad_images)}) → {bad_path}")
 
-    # Build model
-    print(f"Building model: {config['model_name']}")
+        # Save nameslist for the identify step
+        if data.hierarchical:
+            nameslist_data = {"species": data.nameslist,
+                              "genus": data.genus_nameslist,
+                              "family": data.family_nameslist}
+        else:
+            nameslist_data = data.nameslist
+        nameslist_path.write_text(json.dumps(nameslist_data, indent=2))
+        print(f"Saved nameslist ({data.num_classes} classes) → {nameslist_path}")
+
+        # Sidecar: taxa present in the data but dropped by the sparse filter. Lets
+        # the identify step / UI tell the end user which species the model can't
+        # predict (same info is embedded in each checkpoint too).
+        excluded_path.write_text(json.dumps({
+            "rank": getattr(data, "excluded_rank", "species"),
+            "threshold": config.get("sparse_threshold", 5),
+            "taxa": getattr(data, "excluded_species", {}),
+        }, indent=2))
+        print(f"Saved excluded list ({len(getattr(data, 'excluded_species', {}))} "
+              f"taxa below threshold) → {excluded_path}")
+
+    # Raise soft open-file limit so large WebDataset shard packs (hundreds of .tar
+    # files per DALI pipeline) never hit EMFILE ("Too many open files").
+    try:
+        import resource
+        soft_fd, hard_fd = resource.getrlimit(resource.RLIMIT_NOFILE)
+        target_fd = min(65536, hard_fd) if hard_fd > 0 else 65536
+        if soft_fd < target_fd:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (target_fd, hard_fd))
+    except Exception:
+        pass
+
+    # Build model (skip redundant HF download when explicit --init-from or --resume overwrites backbone)
+    _want_pretrained = config.get("pretrained", True) and not (
+        config.get("resume") or (config.get("init_from") and not config.get("init_from_auto"))
+    )
+    print(f"Building model: {config['model_name']} (pretrained={_want_pretrained})")
     geo_dim = config.get("geo_dim", 0) if config.get("use_location", False) else 0
     if data.hierarchical:
+        # Omit auxiliary heads whose loss weight is 0 (or <2 classes) so DDP has
+        # no unused parameters and needs no find_unused_parameters traversal.
+        use_genus_head  = data.num_genus  if (data.num_genus  >= 2 and config.get("genus_weight", 0.5) > 0) else 0
+        use_family_head = data.num_family if (data.num_family >= 2 and config.get("family_weight", 0.0) > 0) else 0
         model = TimmModelHierarchical(
             config["model_name"],
             num_species=data.num_classes,
-            num_genus=data.num_genus,
-            num_family=data.num_family,
-            pretrained=config.get("pretrained", True),
+            num_genus=use_genus_head,
+            num_family=use_family_head,
+            pretrained=_want_pretrained,
             geo_dim=geo_dim,
             img_size=config.get("image_sz", 0),
         )
     else:
         model = TimmModel(config["model_name"], num_classes=data.num_classes,
-                          pretrained=config.get("pretrained", True),
+                          pretrained=_want_pretrained,
                           geo_dim=geo_dim,
                           img_size=config.get("image_sz", 0))
     # Gradient checkpointing trades ~30% compute for activation memory.
@@ -1817,19 +2358,29 @@ def train(config: dict):
     else:
         print("Gradient checkpointing: disabled")
     num_gpus = config.get("num_gpus", 1)
-    # torch.compile triggers AccumulateGrad stream mismatch with DDP backward hooks;
-    # only use it for single-GPU runs where there are no cross-rank sync concerns.
-    if config.get("compile_model", True) and num_gpus == 1:
-        model = torch.compile(model)
-    elif config.get("compile_model", True) and num_gpus > 1:
-        print("Note: torch.compile skipped for multi-GPU (stream mismatch with DDP).")
+    if config.get("compile_model", True):
+        if num_gpus == 1:
+            model = torch.compile(model)
+            if local_rank == 0:
+                print("torch.compile: enabled (single-GPU)")
+        elif hasattr(model, "backbone"):
+            model.backbone = torch.compile(model.backbone)
+            if local_rank == 0:
+                print("torch.compile: enabled on backbone (multi-GPU DDP)")
+        elif hasattr(model, "model"):
+            model.model = torch.compile(model.model)
+            if local_rank == 0:
+                print("torch.compile: enabled on backbone (multi-GPU DDP)")
 
-    # Logger
-    use_wandb = config.get("wandb_project") and not config.get("no_wandb", False)
+    # Logger — rank 0 only so DDP workers never spawn duplicate WandB runs or
+    # race on wandb_run_id.txt / wandb_step_offset.txt.
+    use_wandb = bool(config.get("wandb_project") and not config.get("no_wandb", False))
     wandb_id_file     = output_dir / "wandb_run_id.txt"
     wandb_offset_file = output_dir / "wandb_step_offset.txt"
     _step_offset: list[int] = [0]   # accumulated global_step across stages for WandB x-axis
-    if use_wandb:
+    if local_rank != 0:
+        logger = False
+    elif use_wandb:
         try:
             import wandb
             wandb.login()
@@ -1878,6 +2429,7 @@ def train(config: dict):
             logger.log_metrics = _offset_log
         except Exception as e:
             print(f"WandB unavailable ({e}), falling back to CSV logger.")
+            use_wandb = False
             logger = CSVLogger(str(output_dir), name="logs")
     else:
         logger = CSVLogger(str(output_dir), name="logs")
@@ -1914,6 +2466,11 @@ def train(config: dict):
             init_sd = _align_backbone_prefix(lit.state_dict(), init_sd)
             _load_compatible_state_dict(lit, init_sd)
         del init_ckpt
+
+    if config.get("prior_bias_init", True) and not resume:
+        _init_prior_bias(model_module, data)
+        if local_rank == 0:
+            print("Initialised classifier head bias to clamped log-prior probabilities.")
 
     # ── Stage 1: frozen backbone ──────────────────────────────────────────────
     # Run as a separate trainer.fit() so that stage 2 gets its own fresh DDP
@@ -1964,7 +2521,7 @@ def train(config: dict):
                                    stage1_epochs, num_gpus)
         _fit(s1_trainer, lit)
         last_trainer = s1_trainer
-        if use_wandb:
+        if use_wandb and local_rank == 0:
             _step_offset[0] += s1_trainer.global_step
             wandb_offset_file.write_text(str(_step_offset[0]))
 
@@ -2030,9 +2587,10 @@ def train(config: dict):
         # torch.compiler.reset(), not `import torch._dynamo` — a function-local
         # import of a torch submodule rebinds the name `torch` for this whole
         # scope, shadowing the module-level import.
-        if config.get("compile_model", True) and num_gpus == 1:
+        if config.get("compile_model", True):
             torch.compiler.reset()
-            print("compile cache reset — stage 2 retraces with the backbone unfrozen")
+            if local_rank == 0:
+                print("compile cache reset — stage 2 retraces with the backbone unfrozen")
 
         # Discard any margins accumulated during the frozen-backbone warm-up:
         # they are noise for every specimen equally and only blur the ranking.
@@ -2047,7 +2605,7 @@ def train(config: dict):
                                    stage2_epochs, num_gpus)
         _fit(s2_trainer, lit, ckpt_path=fit_ckpt)
         last_trainer = s2_trainer
-        if use_wandb:
+        if use_wandb and local_rank == 0:
             _step_offset[0] += s2_trainer.global_step
             wandb_offset_file.write_text(str(_step_offset[0]))
 
@@ -2111,20 +2669,11 @@ def train(config: dict):
         if lit.aum:
             lit._aum_active = True
         last_trainer = cooldown_trainer
-        if use_wandb:
+        if use_wandb and local_rank == 0:
             _step_offset[0] += cooldown_trainer.global_step
             wandb_offset_file.write_text(str(_step_offset[0]))
         checkpoint_cb = cooldown_ckpt_cb
         acc_ckpt_cb   = cooldown_acc_cb
-
-    # wandb.finish() prints its own (long) Run summary table, which can be
-    # truncated by output viewers (NiceGUI's log panel collapses long
-    # contiguous bursts into "... + N lines"). Run it FIRST so our compact
-    # summary below is the very last thing on stdout — guaranteed visible
-    # even if wandb's table got folded.
-    if use_wandb:
-        import wandb
-        wandb.finish()
 
     best_ckpt = (checkpoint_cb.best_model_path if checkpoint_cb
                  else str(output_dir / "checkpoints" / "last.ckpt"))
@@ -2239,6 +2788,18 @@ def train(config: dict):
         except Exception as exc:
             print(f"  WARNING: held-out test evaluation failed: {exc}")
 
+    # Log post-training calibration temperature and held-out test metrics to
+    # WandB before closing, while still calling wandb.finish() BEFORE our
+    # compact summary box below so NiceGUI's log viewer doesn't fold the box.
+    if use_wandb and local_rank == 0:
+        import wandb
+        if wandb.run is not None:
+            wandb.run.summary["calibration_temperature"] = temperature
+            for k, v in test_report.items():
+                if isinstance(v, (int, float)):
+                    wandb.run.summary[f"test_{k}"] = v
+        wandb.finish()
+
     # Pull the last-epoch metrics off the trainer that actually ran most
     # recently. callback_metrics is populated as logs flow through the
     # Lightning logger, so it has whatever the last validation epoch saw.
@@ -2325,12 +2886,18 @@ DEFAULT_CONFIG = dict(
     model_name="vit_large_patch16_dinov3.lvd1689m",
     pretrained=True,
     compile_model=True,
+    dali_cpu_decode=True,        # decode+resize on CPU (400+ sh/s, prevents GPU OOM on huge scans)
     image_sz=640,
-    stage1_lr=0.005,
+    stage1_lr=0.003,
     stage1_epochs=4,
-    stage2_lr=0.0001,
+    stage2_lr=0.00015,
     stage2_epochs=20,
     min_lr=1e-6,
+    weight_decay=0.01,
+    head_lr_mult=3.0,
+    warmup_epochs=1.0,
+    layer_decay=1.0,
+    prior_bias_init=True,
     label_smoothing=0.1,
     batch_size=12,
     accum=1,
@@ -2355,6 +2922,7 @@ DEFAULT_CONFIG = dict(
     test_split=0.0,              # >0 holds out a set no callback ever sees
     aug_scale_jitter=1.15,       # 1.0 = the old fixed resize
     aug_random_crop=True,        # False = centre crop, as validation uses
+    aug_newsprint_prob=0.10,     # 0.0 = off; on-GPU newsprint/drying-paper background swap (stage 2+)
     aum=True,                    # free, and it is the only way to find mis-IDs in train
     early_stop_metric="val_Accuracy",
     early_stop_patience=0,       # 0 = per-stage default (s1 5, s2 2, cool-down 2)
@@ -2387,6 +2955,16 @@ def parse_args():
     p.add_argument("--cooldown-lr", type=float, default=DEFAULT_CONFIG["cooldown_lr"])
     p.add_argument("--cooldown-accum", type=int, default=DEFAULT_CONFIG["cooldown_accum"])
     p.add_argument("--min-lr", type=float, default=DEFAULT_CONFIG["min_lr"])
+    p.add_argument("--weight-decay", type=float, default=DEFAULT_CONFIG["weight_decay"],
+                   help="Weight decay for 2D weights (default: 0.01; biases/norms always 0)")
+    p.add_argument("--head-lr-mult", type=float, default=DEFAULT_CONFIG["head_lr_mult"],
+                   help="Stage-2 LR multiplier for classification heads vs backbone (default: 3.0)")
+    p.add_argument("--warmup-epochs", type=float, default=DEFAULT_CONFIG["warmup_epochs"],
+                   help="Step-wise linear LR warmup epochs at Stage-2 start when stage2_epochs >= 5 (default: 1.0; 0 disables)")
+    p.add_argument("--layer-decay", type=float, default=DEFAULT_CONFIG["layer_decay"],
+                   help="Optional ViT layer-wise LR decay in Stage 2 (default: 1.0 = off; e.g. 0.90 decays earlier blocks)")
+    p.add_argument("--no-prior-bias-init", dest="prior_bias_init", action="store_false",
+                   help="Disable log-prior initialization of classifier biases on fresh runs")
     p.add_argument("--label-smoothing", type=float, default=DEFAULT_CONFIG["label_smoothing"],
                    help="Cross-entropy label smoothing (default 0.1). Caps the target below 1.0 "
                         "so the model doesn't become over-confident; 0.0 = classic behaviour. "
@@ -2438,12 +3016,11 @@ def parse_args():
                         "runs: 0.005 saves ~2.3 epochs at zero accuracy cost; 0.010 starts costing "
                         "real accuracy.")
     p.add_argument("--max-per-class", type=int, default=0, metavar="N",
-                   help="Cap training images per CLASS, at the rank being trained (0 = no cap). "
-                        "On a genus model this caps each genus; on a species (or hierarchical) "
-                        "model, each species. Over-full classes are sampled round-robin across "
-                        "the next rank down, so a capped genus keeps its species diversity. "
-                        "This is the cheapest way to tame a long tail: it fixes the imbalance in "
-                        "the data rather than in the loss, and cuts epoch time in proportion.")
+                   help="Cap TRAINING images per CLASS after the train/held-out split (0 = no cap). "
+                        "Held-out validation/test sets are never thinned, so --split-from stays "
+                        "comparable. Over-full classes are sampled round-robin across the next "
+                        "rank down (genus/species), or across herbaria (institutionCode) at "
+                        "species rank.")
     p.add_argument("--max-per-species", type=int, default=0, metavar="N",
                    help="Deprecated alias for --max-per-class. NOTE: it used to group by species "
                         "even on a genus/family model, where it barely reduced anything; it now "
@@ -2495,6 +3072,11 @@ def parse_args():
                         "besides the mirror. Before this existed, train and val saw the "
                         "identical deterministic centre crop, leaving the model free to "
                         "key on absolute position within the sheet.")
+    p.add_argument("--aug-newsprint-prob", type=float, default=DEFAULT_CONFIG["aug_newsprint_prob"],
+                   metavar="F",
+                   help="Probability of replacing the cream herbarium paper background with "
+                        "realistic multi-column newsprint or drying paper on GPU during stage 2+ "
+                        "(default: 0.10; set 0 to disable). Adds <0.1%% compute and 0 bytes to checkpoints.")
     p.add_argument("--no-image-check", dest="check_images", action="store_false",
                    help="Skip the pre-flight image header check. The check exists because "
                         "DALI's GPU decoder has no per-sample error tolerance: a single "
@@ -2507,6 +3089,10 @@ def parse_args():
     p.add_argument("--use-mmap", action="store_true",
                    help="Enable mmap in DALI file reader. Faster on local NVMe / tmpfs; "
                         "do not use on MooseFS / NFS.")
+    p.add_argument("--gpu-dali-decode", action="store_true",
+                   help="Run DALI JPEG decode and resize on GPU (nvJPEG) instead of CPU. "
+                        "Default is CPU decode+resize (400-700 sheets/s on 8 threads), which "
+                        "saves GPU VRAM and avoids OOMs on huge unresized herbarium scans.")
 
     # Hierarchical / label-level options
     p.add_argument("--label-level", default="species",
@@ -2570,6 +3156,11 @@ if __name__ == "__main__":
         cooldown_lr=args.cooldown_lr,
         cooldown_accum=args.cooldown_accum,
         min_lr=args.min_lr,
+        weight_decay=args.weight_decay,
+        head_lr_mult=args.head_lr_mult,
+        warmup_epochs=args.warmup_epochs,
+        layer_decay=args.layer_decay,
+        prior_bias_init=args.prior_bias_init,
         label_smoothing=args.label_smoothing,
         num_gpus=args.num_gpus,
         num_workers=args.num_workers,
@@ -2593,12 +3184,14 @@ if __name__ == "__main__":
         reset_optimizer=args.reset_optimizer,
         compile_model=not args.no_compile,
         grad_checkpoint=not args.no_grad_checkpoint,
+        dali_cpu_decode=not args.gpu_dali_decode,
         prefetch_queue=args.prefetch_queue,
         use_mmap=args.use_mmap,
         check_images=args.check_images,
         test_split=args.test_split,
         aug_scale_jitter=args.aug_scale_jitter,
         aug_random_crop=args.aug_random_crop,
+        aug_newsprint_prob=args.aug_newsprint_prob,
         pretrained=True,
         precision="bf16-mixed",
         label_level=args.label_level,

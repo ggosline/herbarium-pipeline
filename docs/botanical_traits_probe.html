@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Botanical Trait Linear Probes on Herbarium ViT-L Embeddings</title>
+<style>
+  :root { --bg:#f6f8fa; --card:#fff; --border:#d0d7de; --text:#1f2328; --muted:#656d76; --accent:#0969da; --good:#1a7f37; --warn:#b45309; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); line-height:1.45; }
+  header { background:#0d1117; color:#f0f6fc; padding:20px 28px; border-bottom:3px solid #1a7f37; }
+  header h1 { margin:0 0 4px; font-size:21px; }
+  header p { margin:0; color:#8b949e; font-size:13px; }
+  main { max-width:1360px; margin:20px auto 50px; padding:0 20px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:8px; padding:16px 18px; margin-bottom:18px; }
+  .card h2 { margin:0 0 6px; font-size:16.5px; }
+  .hint { margin:0 0 12px; font-size:12.5px; color:var(--muted); }
+  .grid-2 { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  @media (max-width:1000px) { .grid-2 { grid-template-columns:1fr; } }
+  svg.plot { width:100%; height:auto; display:block; background:#fbfcfd; border:1px solid #eaeef2; border-radius:6px; }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; }
+  th, td { border-bottom:1px solid #eaeef2; padding:6px 8px; text-align:right; }
+  th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align:left; }
+  th { background:#f6f8fa; color:var(--muted); font-weight:600; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Which Botanical Characters Are Linearly Encoded in Our ViT-L Embeddings?</h1>
+  <p>Linear probes trained on species-centroid embeddings against 548 species' vegetative descriptions extracted from Flore du Gabon (<code>/mnt/e/flora-ocr/wiki</code>) — evaluated on unseen species, unseen genera, unseen families, and zero-shot unseen Annonaceae.</p>
+</header>
+<main>
+  <div class="grid-2">
+    <div class="card">
+      <h2>1. Continuous Vegetative Traits (Pearson <i>r</i>, Unseen-Species vs Unseen-Genus)</h2>
+      <p class="hint">Linear Ridge probes predicting leaf dimensions, aspect ratio, secondary vein pair count, and petiole length strictly from 1,024-D image embeddings.</p>
+      <svg id="cont-svg" class="plot" viewBox="0 0 640 360"></svg>
+    </div>
+    <div class="card">
+      <h2>2. Categorical Botanical Characters (ROC-AUC, Unseen-Species vs Unseen-Genus)</h2>
+      <p class="hint">Linear logistic probes decoding compound vs. simple, opposite vs. alternate, pubescence, texture, margin, apex, base, habit, and domatia (0.50 = chance).</p>
+      <svg id="bin-svg" class="plot" viewBox="0 0 640 420"></svg>
+    </div>
+  </div>
+
+  <div class="grid-2">
+    <div class="card">
+      <h2>3. Zero-Shot Trait Transfer to Completely UNSEEN Annonaceae</h2>
+      <p class="hint">Linear trait probes trained ONLY on Ericales + Sapindales, evaluated zero-shot on Annonaceae species (neither ViT nor trait probe ever saw Annonaceae).</p>
+      <table id="zs-tbl"></table>
+    </div>
+    <div class="card">
+      <h2>4. Which Vegetative Traits Drive the Wet vs. Dry Rainfall Gradient?</h2>
+      <p class="hint">Correlation of extracted Flora traits with species median WorldClim annual precipitation log<sub>10</sub>(BIO12).</p>
+      <table id="rain-tbl"></table>
+    </div>
+  </div>
+</main>
+<script>
+const D = {"cont":[{"ds":"Eric+Sapi (21 fam)","trait":"Leaf Length (log10 cm)","n":201,"r_sp":0.696,"r2_sp":0.346,"r_ge":0.565,"r2_ge":0.246,"r_fa":0.619,"r2_fa":0.282},{"ds":"Eric+Sapi (21 fam)","trait":"Leaf Width (log10 cm)","n":198,"r_sp":0.704,"r2_sp":0.325,"r_ge":0.604,"r2_ge":0.239,"r_fa":0.513,"r2_fa":0.203},{"ds":"Eric+Sapi (21 fam)","trait":"Leaf Area (log10 L\u00d7W)","n":197,"r_sp":0.721,"r2_sp":0.362,"r_ge":0.639,"r2_ge":0.281,"r_fa":0.579,"r2_fa":0.257},{"ds":"Eric+Sapi (21 fam)","trait":"Leaf Aspect Ratio (L/W)","n":197,"r_sp":0.45,"r2_sp":0.172,"r_ge":0.457,"r2_ge":0.16,"r_fa":0.46,"r2_fa":0.159},{"ds":"Eric+Sapi (21 fam)","trait":"Secondary Vein Pairs (log10)","n":153,"r_sp":0.762,"r2_sp":0.452,"r_ge":0.653,"r2_ge":0.347,"r_fa":0.737,"r2_fa":0.368},{"ds":"Eric+Sapi (21 fam)","trait":"Max Petiole Length (log10 mm)","n":158,"r_sp":0.826,"r2_sp":0.556,"r_ge":0.765,"r2_ge":0.441,"r_fa":0.603,"r2_fa":0.266},{"ds":"Rubiaceae (rubi_wds)","trait":"Leaf Length (log10 cm)","n":162,"r_sp":0.833,"r2_sp":0.522,"r_ge":0.789,"r2_ge":0.44,"r_fa":null,"r2_fa":null},{"ds":"Rubiaceae (rubi_wds)","trait":"Leaf Width (log10 cm)","n":162,"r_sp":0.784,"r2_sp":0.437,"r_ge":0.718,"r2_ge":0.352,"r_fa":null,"r2_fa":null},{"ds":"Rubiaceae (rubi_wds)","trait":"Leaf Area (log10 L\u00d7W)","n":161,"r_sp":0.82,"r2_sp":0.489,"r_ge":0.758,"r2_ge":0.399,"r_fa":null,"r2_fa":null},{"ds":"Rubiaceae (rubi_wds)","trait":"Leaf Aspect Ratio (L/W)","n":161,"r_sp":0.52,"r2_sp":0.191,"r_ge":0.374,"r2_ge":0.096,"r_fa":null,"r2_fa":null},{"ds":"Rubiaceae (rubi_wds)","trait":"Secondary Vein Pairs (log10)","n":163,"r_sp":0.705,"r2_sp":0.37,"r_ge":0.666,"r2_ge":0.324,"r_fa":null,"r2_fa":null},{"ds":"Rubiaceae (rubi_wds)","trait":"Max Petiole Length (log10 mm)","n":160,"r_sp":0.664,"r2_sp":0.345,"r_ge":0.392,"r2_ge":0.131,"r_fa":null,"r2_fa":null}],"bin":[{"ds":"Eric+Sapi (21 fam)","trait":"Leaf Type: Compound vs Simple","n":264,"pos":161,"neg":103,"auc_sp":1.0,"bacc_sp":0.988,"auc_ge":0.998,"auc_fa":0.959},{"ds":"Eric+Sapi (21 fam)","trait":"Indumentum: Pubescent vs Glabrous","n":231,"pos":112,"neg":119,"auc_sp":0.731,"bacc_sp":0.662,"auc_ge":0.638,"auc_fa":0.687},{"ds":"Eric+Sapi (21 fam)","trait":"Texture: Coriaceous vs Membranous","n":108,"pos":80,"neg":28,"auc_sp":0.686,"bacc_sp":0.647,"auc_ge":0.717,"auc_fa":0.691},{"ds":"Eric+Sapi (21 fam)","trait":"Margin: Toothed vs Entire","n":208,"pos":27,"neg":181,"auc_sp":0.936,"bacc_sp":0.86,"auc_ge":0.856,"auc_fa":0.469},{"ds":"Eric+Sapi (21 fam)","trait":"Apex: Acuminate vs Acute/Obtuse","n":200,"pos":170,"neg":30,"auc_sp":0.768,"bacc_sp":0.688,"auc_ge":0.712,"auc_fa":0.658},{"ds":"Eric+Sapi (21 fam)","trait":"Base: Cordate/Rounded vs Cuneate","n":187,"pos":50,"neg":137,"auc_sp":0.851,"bacc_sp":0.794,"auc_ge":0.776,"auc_fa":0.671},{"ds":"Eric+Sapi (21 fam)","trait":"Habit: Tree vs Shrub","n":247,"pos":164,"neg":83,"auc_sp":0.81,"bacc_sp":0.721,"auc_ge":0.708,"auc_fa":0.777},{"ds":"Rubiaceae (rubi_wds)","trait":"Indumentum: Pubescent vs Glabrous","n":171,"pos":95,"neg":76,"auc_sp":0.862,"bacc_sp":0.8,"auc_ge":0.859,"auc_fa":null},{"ds":"Rubiaceae (rubi_wds)","trait":"Texture: Coriaceous vs Membranous","n":32,"pos":17,"neg":15,"auc_sp":0.863,"bacc_sp":0.745,"auc_ge":0.902,"auc_fa":null},{"ds":"Rubiaceae (rubi_wds)","trait":"Apex: Acuminate vs Acute/Obtuse","n":156,"pos":106,"neg":50,"auc_sp":0.798,"bacc_sp":0.752,"auc_ge":0.807,"auc_fa":null},{"ds":"Rubiaceae (rubi_wds)","trait":"Base: Cordate/Rounded vs Cuneate","n":156,"pos":54,"neg":102,"auc_sp":0.797,"bacc_sp":0.674,"auc_ge":0.782,"auc_fa":null},{"ds":"Rubiaceae (rubi_wds)","trait":"Habit: Liana vs Tree/Shrub","n":160,"pos":49,"neg":111,"auc_sp":0.967,"bacc_sp":0.928,"auc_ge":0.929,"auc_fa":null},{"ds":"Rubiaceae (rubi_wds)","trait":"Habit: Tree vs Shrub","n":111,"pos":21,"neg":90,"auc_sp":0.872,"bacc_sp":0.783,"auc_ge":0.739,"auc_fa":null},{"ds":"Rubiaceae (rubi_wds)","trait":"Domatia Present (Rubiaceae)","n":58,"pos":46,"neg":12,"auc_sp":0.703,"bacc_sp":0.674,"auc_ge":0.728,"auc_fa":null}],"zs":[{"trait":"Leaf Length (log10 cm)","type":"cont","n":70,"metric":"r = +0.922","val":0.922,"p":9.977064914412101e-30},{"trait":"Leaf Width (log10 cm)","type":"cont","n":70,"metric":"r = +0.861","val":0.861,"p":1.1999407910398482e-21},{"trait":"Leaf Area (log10 L\u00d7W)","type":"cont","n":70,"metric":"r = +0.910","val":0.91,"p":9.638573518333498e-28},{"trait":"Leaf Aspect Ratio (L/W)","type":"cont","n":70,"metric":"r = +0.339","val":0.339,"p":0.004089671652764082},{"trait":"Secondary Vein Pairs (log10)","type":"cont","n":65,"metric":"r = +0.828","val":0.828,"p":1.742965999908653e-17},{"trait":"Max Petiole Length (log10 mm)","type":"cont","n":60,"metric":"r = +0.134","val":0.134,"p":0.30645450949668884},{"trait":"Indumentum: Pubescent vs Glabrous","type":"bin","n":71,"metric":"AUC = 0.852","val":0.852,"p":null},{"trait":"Texture: Coriaceous vs Membranous","type":"bin","n":65,"metric":"AUC = 0.670","val":0.67,"p":null},{"trait":"Apex: Acuminate vs Acute/Obtuse","type":"bin","n":70,"metric":"AUC = 0.968","val":0.968,"p":null},{"trait":"Base: Cordate/Rounded vs Cuneate","type":"bin","n":69,"metric":"AUC = 0.821","val":0.821,"p":null},{"trait":"Habit: Liana vs Tree/Shrub","type":"bin","n":70,"metric":"AUC = 0.699","val":0.699,"p":null},{"trait":"Habit: Tree vs Shrub","type":"bin","n":53,"metric":"AUC = 0.588","val":0.588,"p":null}],"rain":[{"trait":"Leaf Length (log10 cm)","n":432,"r":0.251,"p":1.2284465494829513e-07},{"trait":"Leaf Area (log10 L\u00d7W)","n":427,"r":0.251,"p":1.413560913551806e-07},{"trait":"Leaf Width (log10 cm)","n":428,"r":0.24,"p":5.318665982807016e-07},{"trait":"Apex: Acuminate vs Acute/Obtuse","n":424,"r":0.204,"p":2.4142065013837555e-05},{"trait":"Texture: Coriaceous vs Membranous","n":203,"r":0.145,"p":0.03892064161814186},{"trait":"Domatia Present (Rubiaceae)","n":68,"r":-0.07,"p":0.5729787841555397},{"trait":"Habit: Tree vs Shrub","n":409,"r":-0.063,"p":0.2028415834962224},{"trait":"Leaf Arrangement: Opposite vs Alternate","n":323,"r":-0.061,"p":0.27692067585591207},{"trait":"Habit: Liana vs Tree/Shrub","n":479,"r":-0.059,"p":0.20021623973059058},{"trait":"Secondary Vein Pairs (log10)","n":380,"r":0.044,"p":0.39253224476616455},{"trait":"Max Petiole Length (log10 mm)","n":377,"r":0.028,"p":0.5937277091568317},{"trait":"Margin: Toothed vs Entire","n":319,"r":-0.027,"p":0.6350961589692048},{"trait":"Leaf Type: Compound vs Simple","n":512,"r":0.007,"p":0.8782734785677382},{"trait":"Leaf Aspect Ratio (L/W)","n":427,"r":-0.005,"p":0.9228012517056992},{"trait":"Base: Cordate/Rounded vs Cuneate","n":410,"r":-0.005,"p":0.9217107961397599},{"trait":"Indumentum: Pubescent vs Glabrous","n":471,"r":0.001,"p":0.9868124081059919}],"n_traits":548};
+function el(t,a={}){const e=document.createElementNS("http://www.w3.org/2000/svg",t);for(const[k,v]of Object.entries(a))e.setAttribute(k,v);return e;}
+
+function drawGrouped(svgId, rows, val1, val2, label1, label2, maxV){
+  const svg=document.getElementById(svgId);
+  const rowH=28, y0=30, x0=255, x1=595;
+  svg.setAttribute("viewBox", `0 0 640 ${y0 + rows.length*rowH + 22}`);
+  for(let v=0;v<=maxV+0.01;v+=0.2){
+    const x=x0+(v/maxV)*(x1-x0);
+    svg.appendChild(el("line",{x1:x,y1:y0-6,x2:x,y2:y0+rows.length*rowH,stroke:Math.abs(v-0.5)<0.05&&maxV===1?"#cbd5e1":"#e6edf3"}));
+    const t=el("text",{x:x,y:y0-10,"text-anchor":"middle","font-size":10,fill:"#656d76"});t.textContent=v.toFixed(1);svg.appendChild(t);
+  }
+  svg.appendChild(el("rect",{x:12,y:8,width:10,height:9,fill:"#0969da",rx:2}));
+  let l1=el("text",{x:26,y:16,"font-size":10.5,"font-weight":600,fill:"#1f2328"});l1.textContent=label1;svg.appendChild(l1);
+  svg.appendChild(el("rect",{x:165,y:8,width:10,height:9,fill:"#1a7f37",rx:2}));
+  let l2=el("text",{x:179,y:16,"font-size":10.5,"font-weight":600,fill:"#1f2328"});l2.textContent=label2;svg.appendChild(l2);
+
+  rows.forEach((r,i)=>{
+    const y=y0+i*rowH;
+    const tag = r.ds.startsWith("Rubi") ? "[Rubi] " : "[E+S] ";
+    const lbl=el("text",{x:x0-8,y:y+16,"text-anchor":"end","font-size":10.5,fill:"#1f2328"});
+    lbl.textContent = tag + r.trait.replace(" (log10 cm)","").replace(" (log10 L×W)","").replace(" (log10)","").replace(" (log10 mm)","");
+    svg.appendChild(lbl);
+    const v1 = Math.max(0, r[val1]||0), v2 = Math.max(0, r[val2]||0);
+    svg.appendChild(el("rect",{x:x0,y:y+2,width:(v1/maxV)*(x1-x0),height:10,fill:"#0969da",rx:2}));
+    const t1=el("text",{x:x0+(v1/maxV)*(x1-x0)+4,y:y+11,"font-size":9.8,"font-weight":700,fill:"#0969da"});t1.textContent=v1.toFixed(2);svg.appendChild(t1);
+    if(r[val2]!==null && r[val2]!==undefined){
+      svg.appendChild(el("rect",{x:x0,y:y+13,width:(v2/maxV)*(x1-x0),height:9,fill:"#1a7f37",rx:2}));
+      const t2=el("text",{x:x0+(v2/maxV)*(x1-x0)+4,y:y+21,"font-size":9.5,fill:"#1a7f37"});t2.textContent=v2.toFixed(2);svg.appendChild(t2);
+    }
+  });
+}
+drawGrouped("cont-svg", D.cont, "r_sp", "r_ge", "Unseen-Species r", "Unseen-Genus r", 1.0);
+drawGrouped("bin-svg", D.bin, "auc_sp", "auc_ge", "Unseen-Species AUC", "Unseen-Genus AUC", 1.0);
+
+let zh=`<thead><tr><th>Botanical Trait</th><th>Annonaceae spp</th><th>Zero-Shot Metric</th></tr></thead><tbody>`;
+D.zs.forEach(x=>zh+=`<tr><td><b>${x.trait}</b></td><td>${x.n}</td><td><b>${x.metric}</b></td></tr>`);
+document.getElementById("zs-tbl").innerHTML = zh + "</tbody>";
+
+let rh=`<thead><tr><th>Botanical Trait</th><th>Species</th><th>r with log10(BIO12)</th><th>p-value</th></tr></thead><tbody>`;
+D.rain.slice(0,12).forEach(x=>rh+=`<tr><td><b>${x.trait}</b></td><td>${x.n}</td><td style="font-weight:700;color:${x.r>0?'#0969da':'#b45309'}">${x.r>=0?'+':''}${x.r.toFixed(3)}</td><td>${x.p.toExponential(1)}</td></tr>`);
+document.getElementById("rain-tbl").innerHTML = rh + "</tbody>";
+</script>
+</body>
+</html>

@@ -1,0 +1,1136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Scaling Herbarium Classification to a Continental Flora — Training Findings (Nov 2026)</title>
+<style>
+  :root {
+    --bg: #fafaf7;
+    --surface: #ffffff;
+    --ink: #1c2421;
+    --muted: #52605a;
+    --accent: #1f5c43;
+    --accent-soft: #e8f3ee;
+    --accent-2: #9c5a18;
+    --accent-2-soft: #fdf3e7;
+    --danger: #9e2a2b;
+    --danger-soft: #fceeed;
+    --border: #dfe5e1;
+    --code-bg: #f1f4f2;
+    --shadow: 0 1px 3px rgba(20, 35, 28, 0.06);
+  }
+
+  * { box-sizing: border-box; }
+
+  html { scroll-behavior: smooth; }
+
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    font-size: 15.5px;
+    line-height: 1.62;
+  }
+
+  .layout {
+    display: grid;
+    grid-template-columns: 248px minmax(0, 1fr);
+    max-width: 1320px;
+    margin: 0 auto;
+    gap: 28px;
+    padding: 24px 28px 64px;
+  }
+
+  /* Sidebar TOC */
+  nav.toc {
+    position: sticky;
+    top: 20px;
+    align-self: start;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 18px 16px;
+    box-shadow: var(--shadow);
+    font-size: 13.5px;
+  }
+  nav.toc h3 {
+    margin: 0 0 10px;
+    font-size: 11.5px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  nav.toc ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  nav.toc li { margin: 4px 0; }
+  nav.toc a {
+    display: block;
+    padding: 4px 8px;
+    border-radius: 6px;
+    color: var(--ink);
+    text-decoration: none;
+    transition: background 0.15s, color 0.15s;
+  }
+  nav.toc a:hover {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  nav.toc .toc-meta {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.45;
+  }
+
+  /* Main content */
+  main { min-width: 0; }
+
+  header.hero {
+    background: linear-gradient(135deg, #173f2f 0%, #245f46 60%, #2d7053 100%);
+    color: #fff;
+    border-radius: 12px;
+    padding: 32px 36px 28px;
+    margin-bottom: 24px;
+    box-shadow: 0 4px 16px rgba(23, 63, 47, 0.16);
+  }
+  header.hero .eyebrow {
+    font-size: 12px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    opacity: 0.82;
+    margin-bottom: 8px;
+  }
+  header.hero h1 {
+    margin: 0 0 10px;
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: 29px;
+    line-height: 1.2;
+    font-weight: 600;
+  }
+  header.hero p.subtitle {
+    margin: 0;
+    font-size: 15.5px;
+    opacity: 0.92;
+    max-width: 780px;
+  }
+  header.hero .meta-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 16px;
+  }
+  header.hero .pill {
+    background: rgba(255,255,255,0.14);
+    border: 1px solid rgba(255,255,255,0.22);
+    border-radius: 999px;
+    padding: 3px 11px;
+    font-size: 12.5px;
+  }
+
+  /* Headline KPI cards */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+    gap: 14px;
+    margin-bottom: 28px;
+  }
+  .kpi {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-top: 3px solid var(--accent);
+    border-radius: 9px;
+    padding: 14px 16px;
+    box-shadow: var(--shadow);
+  }
+  .kpi.warn { border-top-color: var(--accent-2); }
+  .kpi .kpi-val {
+    font-size: 24px;
+    font-weight: 700;
+    color: var(--accent);
+    line-height: 1.15;
+    margin-bottom: 4px;
+  }
+  .kpi.warn .kpi-val { color: var(--accent-2); }
+  .kpi .kpi-label {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ink);
+    margin-bottom: 4px;
+  }
+  .kpi .kpi-sub {
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.38;
+  }
+
+  /* Sections */
+  section {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 26px 30px;
+    margin-bottom: 22px;
+    box-shadow: var(--shadow);
+  }
+  section h2 {
+    margin: 0 0 14px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border);
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: 21px;
+    color: var(--accent);
+  }
+  section h3 {
+    margin: 22px 0 8px;
+    font-size: 16px;
+    color: var(--ink);
+  }
+  p { margin: 0 0 12px; }
+  ul, ol { margin: 0 0 14px; padding-left: 22px; }
+  li { margin: 5px 0; }
+
+  /* Callouts */
+  .callout {
+    border-left: 4px solid var(--accent);
+    background: var(--accent-soft);
+    border-radius: 0 8px 8px 0;
+    padding: 13px 16px;
+    margin: 16px 0;
+    font-size: 14.5px;
+  }
+  .callout.amber {
+    border-left-color: var(--accent-2);
+    background: var(--accent-2-soft);
+  }
+  .callout.red {
+    border-left-color: var(--danger);
+    background: var(--danger-soft);
+  }
+  .callout strong.lead { display: inline-block; margin-right: 4px; }
+
+  /* Tables */
+  .table-wrap {
+    overflow-x: auto;
+    margin: 14px 0 18px;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13.8px;
+  }
+  th, td {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+    vertical-align: top;
+  }
+  th {
+    background: #f3f6f4;
+    font-weight: 600;
+    color: #293832;
+    white-space: nowrap;
+  }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  tr.highlight td {
+    background: var(--accent-soft);
+    font-weight: 600;
+  }
+  tr.warn-row td {
+    background: var(--danger-soft);
+  }
+  tr:hover td { background: #f8faf9; }
+  tr.highlight:hover td { background: #dff0e8; }
+
+  /* Code */
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px;
+    background: var(--code-bg);
+    padding: 1.5px 5px;
+    border-radius: 4px;
+    color: #1c3b2e;
+  }
+  pre {
+    background: #1b2420;
+    color: #e6efe9;
+    padding: 14px 16px;
+    border-radius: 8px;
+    overflow-x: auto;
+    font-size: 12.8px;
+    line-height: 1.5;
+    margin: 12px 0 16px;
+  }
+  pre code { background: none; color: inherit; padding: 0; }
+
+  /* Figures */
+  figure {
+    margin: 18px 0 20px;
+    padding: 16px;
+    background: #fcfdfb;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+  figure svg {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+  figcaption {
+    margin-top: 10px;
+    font-size: 13px;
+    color: var(--muted);
+    line-height: 1.45;
+  }
+
+  .two-col {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 16px;
+    margin: 12px 0;
+  }
+  .card {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 14px 16px;
+    background: #fcfdfb;
+  }
+  .card h4 {
+    margin: 0 0 8px;
+    font-size: 14.5px;
+    color: var(--accent);
+  }
+
+  .badge {
+    display: inline-block;
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    vertical-align: middle;
+  }
+  .badge.done { background: #def2e8; color: #165239; }
+  .badge.running { background: #fdf0d5; color: #8a4f0e; }
+  .badge.planned { background: #e8edf2; color: #34495e; }
+
+  footer {
+    text-align: center;
+    font-size: 12.5px;
+    color: var(--muted);
+    margin-top: 12px;
+  }
+
+  @media (max-width: 960px) {
+    .layout { grid-template-columns: 1fr; padding: 14px; }
+    nav.toc { position: static; }
+  }
+  @media print {
+    body { background: #fff; font-size: 11pt; }
+    .layout { display: block; padding: 0; }
+    nav.toc { display: none; }
+    section, .kpi { box-shadow: none; break-inside: avoid; }
+    header.hero { background: #1f5c43 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  }
+</style>
+</head>
+<body>
+
+<div class="layout">
+
+  <nav class="toc">
+    <h3>Contents</h3>
+    <ul>
+      <li><a href="#summary">Executive Summary</a></li>
+      <li><a href="#scope">1. Continental Scope &amp; Data</a></li>
+      <li><a href="#backbone">2. Backbone &amp; Transfer Lineage</a></li>
+      <li><a href="#caps">3. Sample Caps &amp; Long Tail</a></li>
+      <li><a href="#scaling">4. Taxonomic Scaling &amp; Heads</a></li>
+      <li><a href="#optimizer">5. Optimization &amp; Bias Collapse</a></li>
+      <li><a href="#systems">6. Throughput &amp; Engineering</a></li>
+      <li><a href="#recipe">7. Current Best Recipe</a></li>
+      <li><a href="#roadmap">8. Open Work &amp; Paper Plan</a></li>
+    </ul>
+    <div class="toc-meta">
+      <strong>Repository:</strong> <code>herbarium-pipeline</code> (branch <code>init-from</code>)<br>
+      <strong>Period:</strong> 16–24 Nov 2026<br>
+      <strong>Hardware:</strong> 2× RTX 3090 (24 GB, 300 W cap), 32 threads, 62 GB RAM<br>
+      <strong>Companion doc:</strong> <code>docs/novelty_and_mislabel_detection.md</code>
+    </div>
+  </nav>
+
+  <main>
+
+    <header class="hero">
+      <div class="eyebrow">Herbarium Classification Pipeline · Technical Synthesis for Paper Preparation</div>
+      <h1>Scaling Fine-Grained Herbarium Classification Toward a Continental African Flora</h1>
+      <p class="subtitle">
+        Consolidated experimental findings on domain pretraining, per-species sampling caps, long-tail logit adjustment,
+        multi-order backbone capacity, head crowding, Stage-1 rare-class bias collapse, and multi-GPU training throughput.
+      </p>
+      <div class="meta-pills">
+        <span class="pill">Model: ViT-L/16 DINOv3 @ 640 px</span>
+        <span class="pill">Orders tested: Ericales · Sapindales · Joint · Rubiaceae</span>
+        <span class="pill">Paired McNemar evaluations throughout</span>
+        <span class="pill">Updated: 24 Nov 2026</span>
+      </div>
+    </header>
+
+    <div id="summary" class="kpi-grid">
+      <div class="kpi">
+        <div class="kpi-val">0.901 (2,008 spp)</div>
+        <div class="kpi-label">Rubiaceae Image-Only Top-1 (τ = −0.5)</div>
+        <div class="kpi-sub">Raw <code>0.8945</code> / top-5 <code>0.9726</code> / macro <code>0.861</code> straight off HDD WebDataset shards; beats July geo-fused 1,341-spp model (<code>0.887</code>).</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-val">0.866 / 0.869</div>
+        <div class="kpi-label">Shared 2-Order Backbone + Family Heads</div>
+        <div class="kpi-sub">Realistic soft-routed (<code>0.866</code>, macro <code>0.740</code>) &amp; oracle-family (<code>0.869, p=0.38</code> tie) vs <code>0.870</code> separate order models.</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-val">0.824 vs 0.819</div>
+        <div class="kpi-label">Unseen-Family Transfer (Annonaceae)</div>
+        <div class="kpi-sub">2-order backbone + linear head beats the dedicated Annonaceae family model on image-only sheets without seeing a single Annonaceae sheet during backbone training.</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-val">Cap 150 + τ = −0.5</div>
+        <div class="kpi-label">Optimal Sampling &amp; Prior Recipe</div>
+        <div class="kpi-sub">Lifts <code>&lt;20</code>-sheet species by +6.7 to +7.3 pts and macro accuracy by +4–5 pts while improving or holding overall top-1.</div>
+      </div>
+      <div class="kpi warn">
+        <div class="kpi-val">−26.7 → −1.96</div>
+        <div class="kpi-label">Stage-1 Rare-Class Bias Collapse Fixed</div>
+        <div class="kpi-sub">Found non-decaying <code>adamw_lr</code> bug in <code>timm.Muon</code> + 14k Stage-1 steps. Fixed Stage 1 hits <code>0.736</code> (top-5 <code>0.907</code>) in 2 epochs.</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-val">29.1 sh/s (+90%)</div>
+        <div class="kpi-label">2× RTX 3090 Training Throughput</div>
+        <div class="kpi-sub">GPU unlock + <code>--no-grad-checkpoint</code> micro-batching + multi-GPU <code>torch.compile</code> + WebDataset shards (108 sh/s off HDD).</div>
+      </div>
+    </div>
+
+    <div class="callout">
+      <strong class="lead">Core Thesis Supported by These Experiments:</strong>
+      A single <strong>herbarium-adapted ViT-Large DINOv3 @ 640 px backbone</strong> does not saturate when scaled across families or unrelated orders (up to 1,857 species tested) and actually becomes a <em>better</em> general botanical feature extractor as taxonomic breadth grows. Observed accuracy drops at ~2,000 species are <strong>head-level and optimization-level phenomena</strong> (Stage-1 rare-class bias collapse and linear-head crowding once <code>C &gt; D = 1,024</code>), both of which are cleanly solved by (1) fixing Stage-1 optimization and (2) attaching lightweight <strong>per-family / grouped linear heads</strong> on top of the shared backbone — an architecture that also makes taxonomic revisions instantaneous.
+    </div>
+
+    <!-- SECTION 1 -->
+    <section id="scope">
+      <h2>1. Continental Scope, Data Hygiene &amp; Acquisition</h2>
+
+      <h3>1.1 Size of the African Herbarium Problem</h3>
+      <p>
+        A GBIF census of imaged vascular plant preserved specimens across Africa totals <strong>4,689,628 records</strong>
+        (469,194 Madagascar; <strong>4.22 M continental Africa</strong>), spanning <strong>438 families</strong>,
+        <strong>79 orders</strong>, and <strong>68,831 species names</strong> (<strong>46,668</strong> with ≥5 records).
+        Over half of families (229) have fewer than 1,000 records, versus only 19 orders; conversely, the largest orders
+        are dominated by single giant families (Fabales 96% Fabaceae, Asterales 92% Asteraceae).
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Order (Continental Africa, excl. MG)</th>
+              <th class="num">GBIF Records</th>
+              <th class="num">Species (≥5 rec)</th>
+              <th class="num">Species (≥20 rec)</th>
+              <th class="num">Est. Train @ Cap 150</th>
+              <th class="num">Download Target (Cap 250)</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>Ericales</strong> *(actual usable)*</td><td class="num">90,811</td><td class="num">909</td><td class="num">470</td><td class="num">36,379</td><td class="num">70,620</td><td><span class="badge done">Trained &amp; Ablated</span></td></tr>
+            <tr><td><strong>Sapindales</strong> *(actual usable)*</td><td class="num">117,409</td><td class="num">948</td><td class="num">594</td><td class="num">47,418</td><td class="num">69,838</td><td><span class="badge done">Trained &amp; Eval</span></td></tr>
+            <tr><td><strong>Gentianales</strong> *(Rubiaceae ready; rest downloading)*</td><td class="num">422,932</td><td class="num">3,390</td><td class="num">2,342</td><td class="num">197,539</td><td class="num">254,385</td><td><span class="badge running">Rubiaceae Training</span></td></tr>
+            <tr><td>Fabales *(96% Fabaceae)*</td><td class="num">469,083</td><td class="num">4,449</td><td class="num">2,798</td><td class="num">224,459</td><td class="num">288,252</td><td><span class="badge planned">Next giant family</span></td></tr>
+            <tr><td>Poales</td><td class="num">477,740</td><td class="num">3,639</td><td class="num">2,352</td><td class="num">197,673</td><td class="num">254,832</td><td><span class="badge planned">Sized</span></td></tr>
+            <tr><td>Lamiales</td><td class="num">318,439</td><td class="num">3,840</td><td class="num">2,169</td><td class="num">162,676</td><td class="num">208,272</td><td><span class="badge planned">Sized</span></td></tr>
+            <tr><td>Asterales *(92% Asteraceae)*</td><td class="num">271,610</td><td class="num">3,803</td><td class="num">1,978</td><td class="num">141,582</td><td class="num">180,910</td><td><span class="badge planned">Sized</span></td></tr>
+            <tr><td>Malpighiales</td><td class="num">314,386</td><td class="num">2,580</td><td class="num">1,648</td><td class="num">136,178</td><td class="num">175,357</td><td><span class="badge planned">Sized</span></td></tr>
+            <tr><td>Malvales</td><td class="num">138,135</td><td class="num">1,340</td><td class="num">838</td><td class="num">67,160</td><td class="num">86,261</td><td><span class="badge planned">Sized</span></td></tr>
+            <tr><td>Myrtales / Rosales / Magnoliales</td><td class="num">221,224</td><td class="num">1,959</td><td class="num">1,246</td><td class="num">101,066</td><td class="num">129,971</td><td><span class="badge planned">Sized</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p style="font-size:13px; color:var(--muted);">
+        Note: GBIF counts are pre-filter; ~75% of requested records end up as usable cropped sheets after removing live photos, non-sheets, and dead hosts. Whole continental flora at cap 150 requires ~1.9–2.0 M downloaded images (~1.7 M training sheets) instead of 4.2 M.
+      </p>
+
+      <h3>1.2 Critical Data Hygiene &amp; Confounding Findings</h3>
+      <div class="two-col">
+        <div class="card">
+          <h4>Herbarium Confounding &amp; Balanced Capping</h4>
+          <p>
+            In <em>Diospyros</em> embedding probes, <strong>institution (herbarium) is predictable 93% of the time</strong> from
+            sheet embeddings, and leave-one-herbarium-out accuracy on the <em>D. ferrea</em> split drops from 0.91 to 0.70.
+            Sampling caps round-robin across <code>institutionCode</code> cuts the median largest-herbarium share of capped
+            Ericales species from <strong>34% → 19%</strong>. Capping must occur <em>after</em> the train/held-out split on training
+            rows only (fixed in <code>train_herbarium.py</code>).
+          </p>
+        </div>
+        <div class="card">
+          <h4>Geographic &amp; Taxonomic Hygiene</h4>
+          <ul>
+            <li><strong>Exclude Madagascar &amp; Indian Ocean islands by default</strong> (<code>MG RE MU SC KM YT</code>): including Madagascar inflated novelty AUROC (0.937 Malagasy vs 0.877 mainland unseen species in Balsaminaceae).</li>
+            <li><strong>Stray GBIF geography:</strong> 46 Ericales records tagged <code>continent=AFRICA</code> carried non-African country codes (<code>TW, LK, GF, US, MY, IO</code>).</li>
+            <li><strong>GBIF backbone lumping:</strong> 14,045 Ericales records carry a determined name differing from GBIF's accepted <code>species</code> (308 distinct-epithet pairs with ≥5 records). Embedding clustering surfaced <em>D. deltoidea</em> lumped inside <em>D. gabunensis</em> (silhouette 0.54).</li>
+          </ul>
+        </div>
+      </div>
+
+      <h3>1.3 Image Acquisition Bottlenecks (Download Is the Long Pole)</h3>
+      <ul>
+        <li><strong>GBIF DwC-A queries:</strong> Adding six <code>NOT country</code> clauses makes GBIF classify the request as a slow "complex query". Request the simple <code>CONTINENT=AFRICA</code> DwC-A and exclude island codes locally (the 181k-record Gentianales DwC-A completed in ~5 min).</li>
+        <li><strong>Host-specific pacing:</strong> Switching <code>download_gbif_images.py</code> to one thread pool per host with per-host delays prevents a single slow/dead host from stalling fast CDNs (Kew CloudFront, Meise Oxalis, MOBOT).</li>
+        <li><strong>Host constraints:</strong> Naturalis (<code>medialib.naturalis.nl</code>) blocks after ~390–400 rapid requests for hours; a dedicated background slow queue (~1 sheet/30 s) downloads reliably (&gt;99.9% success: 3,100 ok / 1 bad). Paris (<code>mediaphoto.mnhn.fr</code>) is behind a Cloudflare bot challenge; IICT Lisbon and NYBG were offline during bulk fetches.</li>
+        <li><strong>Pre-resizing at download/prep:</strong> Full-size legacy scans (up to 13k px / 187 MB) crashed DALI GPU resize with a 2 GB allocation failure in Sapindales; capping at <code>--max-size 1536</code> (or packing 1024 px WebDataset shards) eliminates both disk bloat and decode OOMs.</li>
+      </ul>
+    </section>
+
+    <!-- SECTION 2 -->
+    <section id="backbone">
+      <h2>2. Backbone Selection &amp; Herbarium Transfer Lineage</h2>
+
+      <p>
+        Every major model in this study uses <strong>ViT-Large/16 with DINOv3 self-supervised pretraining</strong>
+        (<code>vit_large_patch16_dinov3.lvd1689m</code>, 303 M backbone parameters, 1,024-d embedding) fine-tuned at
+        <strong>640×640 px</strong> (1,600 spatial patches with native RoPE positional encoding) in <code>bf16-mixed</code>,
+        with hierarchical species, genus (loss weight 0.5), and family (0.25) heads.
+      </p>
+
+      <h3>2.1 Compounding Value of Herbarium-Adapted Initialization (<code>--init-from</code>)</h3>
+      <p>
+        Initializing from a herbarium-adapted backbone rather than generic DINOv3 consistently yields substantial gains:
+        starting from the 235-family <code>all-families.ckpt</code> (trained at 500 sheets/family, image-only) added
+        <strong>+1.6 pts on <em>Diospyros</em></strong> and <strong>+8.0 pts on Lentibulariaceae</strong>.
+        Crucially, fine-tuning that backbone further on <em>species-level</em> supervision across orders produces an
+        even stronger general botanical encoder — measured on <strong>Annonaceae</strong> (Magnoliales, 2,177 held-out sheets,
+        261 species never seen by any of the three backbones):
+      </p>
+
+      <figure>
+        <svg viewBox="0 0 760 230" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Annonaceae unseen-family transfer accuracy by backbone">
+          <rect x="0" y="0" width="760" height="230" fill="#fcfdfb"/>
+          <text x="16" y="24" font-size="13.5" font-weight="700" fill="#1c2421">Unseen-Family Transfer: Annonaceae (261 spp, never seen in backbone training)</text>
+          <text x="16" y="42" font-size="11.5" fill="#52605a">Frozen backbone + linear head (§12 recipe) vs. dedicated Annonaceae family model · Top-1 accuracy</text>
+
+          <!-- Legend -->
+          <rect x="520" y="14" width="12" height="12" rx="2" fill="#1f5c43"/>
+          <text x="537" y="24" font-size="11.5" fill="#1c2421">No-coord sheets (n=1,231)</text>
+          <rect x="520" y="32" width="12" height="12" rx="2" fill="#82b39c"/>
+          <text x="537" y="42" font-size="11.5" fill="#1c2421">All held-out (n=2,177)</text>
+
+          <!-- Grid lines: range 0.78 to 0.835 -> x=240 to 720 (width 480, 8727 px per 1.0) -->
+          <g stroke="#e4eae6" stroke-width="1">
+            <line x1="240" y1="58" x2="240" y2="200"/>
+            <line x1="327" y1="58" x2="327" y2="200"/>
+            <line x1="415" y1="58" x2="415" y2="200"/>
+            <line x1="502" y1="58" x2="502" y2="200"/>
+            <line x1="589" y1="58" x2="589" y2="200"/>
+            <line x1="676" y1="58" x2="676" y2="200"/>
+          </g>
+          <g font-size="11" fill="#52605a" text-anchor="middle">
+            <text x="240" y="216">0.78</text>
+            <text x="327" y="216">0.79</text>
+            <text x="415" y="216">0.80</text>
+            <text x="502" y="216">0.81</text>
+            <text x="589" y="216">0.82</text>
+            <text x="676" y="216">0.83</text>
+          </g>
+
+          <!-- Row 1: All-families (0.795 / 0.808) -->
+          <text x="230" y="79" font-size="12" fill="#1c2421" text-anchor="end">All-families backbone (235 fam)</text>
+          <rect x="240" y="64" width="244" height="12" rx="2" fill="#1f5c43"/>
+          <text x="490" y="74" font-size="11.5" font-weight="600" fill="#1f5c43">0.808</text>
+          <rect x="240" y="78" width="131" height="12" rx="2" fill="#82b39c"/>
+          <text x="377" y="88" font-size="11.5" fill="#466858">0.795</text>
+
+          <!-- Row 2: Ericales 1-order (0.803 / 0.815) -->
+          <text x="230" y="114" font-size="12" fill="#1c2421" text-anchor="end">Ericales 1-order (909 spp)</text>
+          <rect x="240" y="99" width="305" height="12" rx="2" fill="#1f5c43"/>
+          <text x="551" y="109" font-size="11.5" font-weight="600" fill="#1f5c43">0.815</text>
+          <rect x="240" y="113" width="201" height="12" rx="2" fill="#82b39c"/>
+          <text x="447" y="123" font-size="11.5" fill="#466858">0.803</text>
+
+          <!-- Row 3: Joint 2-order (0.808 / 0.824) -->
+          <text x="230" y="149" font-size="12" font-weight="700" fill="#173f2f" text-anchor="end">Joint 2-order (1,857 spp)</text>
+          <rect x="240" y="134" width="384" height="12" rx="2" fill="#1f5c43"/>
+          <text x="630" y="144" font-size="11.5" font-weight="700" fill="#173f2f">0.824 ★</text>
+          <rect x="240" y="148" width="244" height="12" rx="2" fill="#82b39c"/>
+          <text x="490" y="158" font-size="11.5" font-weight="600" fill="#466858">0.808</text>
+
+          <!-- Row 4: Dedicated Annonaceae model (0.811 w/ coords / 0.819 no-coords) -->
+          <text x="230" y="184" font-size="12" font-style="italic" fill="#9c5a18" text-anchor="end">Dedicated Annonaceae model*</text>
+          <rect x="240" y="169" width="340" height="12" rx="2" fill="#c78338"/>
+          <text x="586" y="179" font-size="11.5" font-weight="600" fill="#9c5a18">0.819</text>
+          <rect x="240" y="183" width="271" height="12" rx="2" fill="#e5b882"/>
+          <text x="517" y="193" font-size="11.5" fill="#9c5a18">0.811 (with coords)</text>
+        </svg>
+        <figcaption>
+          <strong>Figure 1.</strong> Adding species-level supervision across unrelated orders monotonically strengthens
+          general botanical representations. On the 1,231 un-georeferenced Annonaceae sheets, the frozen Ericales+Sapindales
+          backbone + linear head (<code>0.824</code>) outperforms the dedicated July Annonaceae model (<code>0.819</code>;
+          *note the July model predates <code>--init-from</code> and used <code>--sparse-threshold 15</code>).
+        </figcaption>
+      </figure>
+
+      <h3>2.2 Backbone Trade-Offs &amp; Coordinate Fusion Caveat</h3>
+      <ul>
+        <li><strong>Stay on ViT-L DINOv3 as primary workhorse:</strong> Switching architectures forfeits the compounding herbarium <code>--init-from</code> lineage. BioCLIP/PlantCLEF target live field photos at lower resolution (224–336 px); <code>vit_huge_plus_patch16_dinov3</code> (840 M) only fits cloud H100s for a single continental backbone. The one alternative worth a future paired test or ensemble role is <code>convnext_large.dinov3_lvd1689m</code> (198 M, 1,536-d, linear resolution scaling).</li>
+        <li><strong>Do not zero coordinates on a geo-trained model:</strong> On Annonaceae sheets that possessed coordinates, zeroing them at test time dropped the geo-fused model from <code>0.811 → 0.536</code> (out-of-distribution zero vector, not an image-only score). Image-only training avoids this failure mode for un-georeferenced museum sheets.</li>
+      </ul>
+    </section>
+
+    <!-- SECTION 3 -->
+    <section id="caps">
+      <h2>3. Per-Species Sampling Caps &amp; Long-Tail Logit Adjustment</h2>
+
+      <p>
+        Botanical collections are severely long-tailed: roughly half of African species in an order have fewer than 20
+        imaged sheets (Ericales median 18; Sapindales median 27), while widespread species have 500–2,000+. We ran both
+        a frozen-embedding head ablation (10 random subsets per cap, caps 5 → uncapped) and a full fine-tuned paired
+        ablation on Ericales (caps 10, 20, 40, 80, 150 on identical 8,677 held-out sheets, with 88 probe species that
+        have ≥150 training sheets).
+      </p>
+
+      <figure>
+        <svg viewBox="0 0 760 275" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Ericales fine-tuned cap ablation curve">
+          <rect x="0" y="0" width="760" height="275" fill="#fcfdfb"/>
+          <text x="16" y="22" font-size="13.5" font-weight="700" fill="#1c2421">Ericales Fine-Tuned Cap Ablation (8,677 identical held-out sheets, ViT-L @ 640)</text>
+          <text x="16" y="39" font-size="11.5" fill="#52605a">Lower caps buy +3–8 pts on rare (&lt;20) species at a cost of −5 to −18 pts overall; post-hoc τ = −0.5 recovers rare accuracy at Cap 150</text>
+
+          <!-- Plot area: x=68 to 545, y=58 to 232 (height 174 for y in 0.60..0.95 -> 497.14 px/unit) -->
+          <!-- x positions for log2 caps 10, 20, 40, 80, 150: x = 85, 195, 305, 415, 515 -->
+          <g stroke="#e4eae6" stroke-width="1">
+            <line x1="68" y1="232" x2="545" y2="232"/>
+            <line x1="68" y1="182" x2="545" y2="182"/>
+            <line x1="68" y1="133" x2="545" y2="133"/>
+            <line x1="68" y1="83"  x2="545" y2="83"/>
+          </g>
+          <g font-size="11" fill="#52605a" text-anchor="end">
+            <text x="60" y="236">0.60</text>
+            <text x="60" y="186">0.70</text>
+            <text x="60" y="137">0.80</text>
+            <text x="60" y="87">0.90</text>
+          </g>
+          <g font-size="11.5" fill="#1c2421" text-anchor="middle">
+            <text x="85"  y="252">Cap 10</text>
+            <text x="195" y="252">Cap 20</text>
+            <text x="305" y="252">Cap 40</text>
+            <text x="415" y="252">Cap 80</text>
+            <text x="515" y="252">Cap 150</text>
+          </g>
+
+          <!-- Probe species (88 spp): 0.693, 0.782, 0.832, 0.905, 0.929 -->
+          <!-- y = 232 - (val - 0.60)*497.14 -->
+          <polyline fill="none" stroke="#1f5c43" stroke-width="2.5"
+                    points="85,185.8 195,141.5 305,116.7 415,80.4 515,68.4"/>
+          <g fill="#1f5c43">
+            <circle cx="85" cy="185.8" r="4"/><circle cx="195" cy="141.5" r="4"/>
+            <circle cx="305" cy="116.7" r="4"/><circle cx="415" cy="80.4" r="4"/><circle cx="515" cy="68.4" r="4.5"/>
+          </g>
+          <text x="523" y="71" font-size="11" font-weight="600" fill="#1f5c43">0.929</text>
+
+          <!-- Overall top-1: 0.707, 0.783, 0.821, 0.880, 0.885 -->
+          <polyline fill="none" stroke="#2c6eb5" stroke-width="2.5"
+                    points="85,178.8 195,141.0 305,122.1 415,92.8 515,90.3"/>
+          <g fill="#2c6eb5">
+            <circle cx="85" cy="178.8" r="4"/><circle cx="195" cy="141.0" r="4"/>
+            <circle cx="305" cy="122.1" r="4"/><circle cx="415" cy="92.8" r="4"/><circle cx="515" cy="90.3" r="4.5"/>
+          </g>
+          <text x="523" y="94" font-size="11" font-weight="600" fill="#2c6eb5">0.885</text>
+
+          <!-- Under-20 species (raw tau=0): 0.732, 0.726, 0.681, 0.685, 0.650 -->
+          <polyline fill="none" stroke="#9e2a2b" stroke-width="2.5" stroke-dasharray="5,3"
+                    points="85,166.4 195,169.4 305,191.7 415,189.7 515,207.1"/>
+          <g fill="#9e2a2b">
+            <circle cx="85" cy="166.4" r="4"/><circle cx="195" cy="169.4" r="4"/>
+            <circle cx="305" cy="191.7" r="4"/><circle cx="415" cy="189.7" r="4"/><circle cx="515" cy="207.1" r="4.5"/>
+          </g>
+          <text x="523" y="211" font-size="11" fill="#9e2a2b">0.650 (τ=0)</text>
+
+          <!-- Cap 150 + tau=-0.5 rare species jump arrow: 0.650 -> 0.720 (y=172.3) -->
+          <line x1="515" y1="201" x2="515" y2="177" stroke="#9c5a18" stroke-width="2.2"/>
+          <polygon points="515,172 511,179 519,179" fill="#9c5a18"/>
+          <circle cx="515" cy="172.3" r="5" fill="#9c5a18"/>
+          <text x="524" y="176" font-size="11.5" font-weight="700" fill="#9c5a18">0.720 (τ=−0.5)</text>
+
+          <!-- Legend panel on right -->
+          <rect x="572" y="66" width="175" height="132" rx="6" fill="#fff" stroke="#dfe5e1"/>
+          <line x1="584" y1="86" x2="606" y2="86" stroke="#1f5c43" stroke-width="2.5"/>
+          <text x="614" y="90" font-size="11.5" fill="#1c2421">Probe spp (88, cap)</text>
+          <line x1="584" y1="112" x2="606" y2="112" stroke="#2c6eb5" stroke-width="2.5"/>
+          <text x="614" y="116" font-size="11.5" fill="#1c2421">All held-out (8,677)</text>
+          <line x1="584" y1="138" x2="606" y2="138" stroke="#9e2a2b" stroke-width="2.5" stroke-dasharray="5,3"/>
+          <text x="614" y="142" font-size="11.5" fill="#1c2421">&lt;20-sheet spp (τ=0)</text>
+          <circle cx="595" cy="166" r="4.5" fill="#9c5a18"/>
+          <text x="614" y="170" font-size="11.5" font-weight="600" fill="#9c5a18">Cap 150 + τ = −0.5</text>
+          <text x="584" y="188" font-size="10.5" fill="#52605a">(all: 0.886, macro: 0.785)</text>
+        </svg>
+        <figcaption>
+          <strong>Figure 2.</strong> Fine-tuned Ericales cap ablation. Unweighted cross-entropy tilts the head toward common
+          classes as the cap rises, depressing <code>&lt;20</code>-sheet accuracy from 0.732 (cap 10) to 0.650 (cap 150).
+          Applying post-hoc logit adjustment (<code>τ = −0.5</code>) at Cap 150 recovers nearly all of that rare-species
+          accuracy (<code>0.720</code>) while keeping overall accuracy at <code>0.886</code> and probe species at <code>0.920</code>.
+        </figcaption>
+      </figure>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Model &amp; Logit Adjust (<code>τ · log n_train</code>)</th>
+              <th class="num">Held-Out</th>
+              <th class="num">All Top-1</th>
+              <th class="num">All Top-5</th>
+              <th class="num">&lt;20-Sheet Spp</th>
+              <th class="num">Capped (150)</th>
+              <th class="num">Macro (Mean / Sp)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td>Ericales cap 150 · <code>τ =  0.0</code></td><td class="num">8,677</td><td class="num">0.885</td><td class="num">0.964</td><td class="num">0.647</td><td class="num">0.929</td><td class="num">0.735</td></tr>
+            <tr class="highlight"><td>Ericales cap 150 · <code>τ = −0.5</code> *(default)*</td><td class="num">8,677</td><td class="num">0.886</td><td class="num">—</td><td class="num">0.720 (+7.3)</td><td class="num">0.920</td><td class="num">0.785 (+5.0)</td></tr>
+            <tr><td>Ericales cap 150 · <code>τ = −1.0</code></td><td class="num">8,677</td><td class="num">0.877</td><td class="num">—</td><td class="num">0.760</td><td class="num">0.903</td><td class="num">0.807</td></tr>
+            <tr><td>Sapindales cap 150 · <code>τ =  0.0</code></td><td class="num">8,914</td><td class="num">0.856</td><td class="num">0.954</td><td class="num">0.629</td><td class="num">0.900</td><td class="num">0.736</td></tr>
+            <tr class="highlight"><td>Sapindales cap 150 · <code>τ = −0.5</code> *(default)*</td><td class="num">8,914</td><td class="num">0.860</td><td class="num">0.955</td><td class="num">0.696 (+6.7)</td><td class="num">0.889</td><td class="num">0.776 (+4.0)</td></tr>
+            <tr><td>Sapindales cap 150 · <code>τ = −1.0</code></td><td class="num">8,914</td><td class="num">0.855</td><td class="num">0.939</td><td class="num">0.770</td><td class="num">0.867</td><td class="num">0.812</td></tr>
+            <tr><td>Joint 2-Order · <code>τ =  0.0</code> *(collapsed bias)*</td><td class="num">17,591</td><td class="num">0.856</td><td class="num">0.945</td><td class="num">0.512</td><td class="num">0.912</td><td class="num">0.666</td></tr>
+            <tr><td>Joint 2-Order · <code>τ = −0.75</code></td><td class="num">17,591</td><td class="num">0.863</td><td class="num">0.952</td><td class="num">0.633</td><td class="num">0.900</td><td class="num">0.739</td></tr>
+            <tr><td>Joint 2-Order · <code>τ = −1.0</code></td><td class="num">17,591</td><td class="num">0.863</td><td class="num">0.946</td><td class="num">0.669</td><td class="num">0.893</td><td class="num">0.759</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        <strong>Practical conclusion:</strong> Train with <strong>cap 150 per species (unweighted loss, <code>β = 0</code>)</strong> and
+        apply post-hoc <strong><code>--logit-adjust -0.5</code></strong> at inference. Lower caps save training time at severe
+        cost to common species (−2.4 pts at cap 80, −9.7 pts at cap 40), whereas head-only frozen embeddings show no
+        plateau even past 150 (150 → uncapped adds +3.4 pts on probe species).
+      </p>
+    </section>
+
+    <!-- SECTION 4 -->
+    <section id="scaling">
+      <h2>4. Taxonomic Scaling: Family → Order → Two Orders → Shared Backbone</h2>
+
+      <h3>4.1 Progression Across Taxonomic Breadth</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Experiment</th>
+              <th class="num">Species</th>
+              <th class="num">Families</th>
+              <th class="num">Train / Held-Out</th>
+              <th>Paired Comparison (Top-1)</th>
+              <th>Key Finding</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>1. Two-family merge</strong><br>(<em>Diospyros</em> + Balsaminaceae)</td>
+              <td class="num">210</td>
+              <td class="num">2</td>
+              <td class="num">~12k / 2,895</td>
+              <td><code>0.926</code> vs <code>0.924</code> (<code>p=0.61</code>)</td>
+              <td>Exact tie; only 3 cross-family errors in 2,895 sheets.</td>
+            </tr>
+            <tr>
+              <td><strong>2. Ericales order model</strong><br>vs 6 fine-tuned family models</td>
+              <td class="num">909</td>
+              <td class="num">13 (6 major)</td>
+              <td class="num">36,379 / 8,677</td>
+              <td><code>0.884</code> vs <code>0.878</code> (6 fam pooled)<br>Order + fam heads: <code>0.886</code></td>
+              <td>Order wins Ebenaceae (<code>0.931 vs 0.915, p=2e-4</code>), ties all others; frozen all-families backbone loses −4 pts (<code>0.848</code>).</td>
+            </tr>
+            <tr>
+              <td><strong>3. Sapindales order model</strong><br>(independent second order)</td>
+              <td class="num">948</td>
+              <td class="num">8</td>
+              <td class="num">47,418 / 8,914</td>
+              <td>Top-1 <code>0.856</code> (<code>0.860</code> @ τ=−0.5)<br>Genus <code>0.971</code> · Family <code>0.987</code></td>
+              <td>Macro <code>0.736</code> matches Ericales (<code>0.737</code>). Every major family hits <code>0.881–0.905</code> on 80–150 sheet species.</td>
+            </tr>
+            <tr class="warn-row">
+              <td><strong>4a. Joint Ericales + Sapindales</strong><br>(monolithic 1,857-class head)</td>
+              <td class="num">1,857</td>
+              <td class="num">21</td>
+              <td class="num">83,797 / 17,591</td>
+              <td><code>0.856</code> vs <code>0.870</code> (<code>−1.43 pts</code>, <code>p=8e-17</code>)</td>
+              <td>Cross-order errors only <code>0.88%</code> (154/17,591). <strong>74% of drop in <code>&lt;20</code> spp (−12.80 pts)</strong>; <code>20–149</code> spp tied (<code>p=0.80 / 0.15</code>).</td>
+            </tr>
+            <tr class="highlight">
+              <td><strong>4b. Same frozen 2-order backbone</strong><br>+ 21 per-family linear heads</td>
+              <td class="num">1,857</td>
+              <td class="num">21</td>
+              <td class="num">83,797 / 17,591</td>
+              <td><strong><code>0.869</code> vs <code>0.870</code> (<code>−0.15 pts, p=0.38</code>)</strong></td>
+              <td><strong>Complete statistical tie</strong> with two dedicated order models; <strong>higher macro accuracy</strong> (<code>0.742 vs 0.736</code>).</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>4.2 Decomposing the Two-Order Gap: Backbone Capacity vs. Head Crowding</h3>
+      <p>
+        Fitting clean full-batch linear heads (the §12 recipe: centered unit-norm embeddings, <code>30 · (X @ W) + b</code>,
+        400 Adam steps) on the <em>exact same frozen <code>eric_sapi_joint</code> backbone</em> cleanly separated three effects:
+      </p>
+
+      <figure>
+        <svg viewBox="0 0 760 240" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Joint 2-order backbone head decomposition">
+          <rect x="0" y="0" width="760" height="240" fill="#fcfdfb"/>
+          <text x="16" y="22" font-size="13.5" font-weight="700" fill="#1c2421">Isolating Backbone Capacity vs. Head Effects on Frozen eric_sapi_joint (17,591 held-out sheets)</text>
+          <text x="16" y="39" font-size="11.5" fill="#52605a">Left: Pooled Top-1 accuracy (vs 0.870 separate order models) · Right: Macro accuracy (mean over 1,857 species)</text>
+
+          <!-- Left chart: x=235..510 (0.845..0.875 => 275px for 0.030 => 9166.7 px/unit) -->
+          <!-- Right chart: x=555..735 (0.64..0.76 => 180px for 0.12 => 1500 px/unit) -->
+          <g stroke="#e4eae6" stroke-width="1">
+            <line x1="235" y1="54" x2="235" y2="205"/>
+            <line x1="327" y1="54" x2="327" y2="205"/>
+            <line x1="418" y1="54" x2="418" y2="205"/>
+            <line x1="510" y1="54" x2="510" y2="205"/>
+            <line x1="555" y1="54" x2="555" y2="205"/>
+            <line x1="645" y1="54" x2="645" y2="205"/>
+            <line x1="735" y1="54" x2="735" y2="205"/>
+          </g>
+          <!-- Reference dashed lines for separate models (0.870 -> x=464.2; macro 0.736 -> x=699) -->
+          <line x1="464" y1="54" x2="464" y2="208" stroke="#9c5a18" stroke-width="1.5" stroke-dasharray="4,3"/>
+          <line x1="699" y1="54" x2="699" y2="208" stroke="#9c5a18" stroke-width="1.5" stroke-dasharray="4,3"/>
+
+          <g font-size="10.5" fill="#52605a" text-anchor="middle">
+            <text x="235" y="222">0.845</text><text x="327" y="222">0.855</text>
+            <text x="418" y="222">0.865</text><text x="510" y="222">0.875</text>
+            <text x="555" y="222">0.64</text><text x="645" y="222">0.70</text><text x="735" y="222">0.76</text>
+          </g>
+
+          <!-- Row 1: Joint trained head (0.856, macro 0.666) -->
+          <text x="226" y="76" font-size="11.5" fill="#1c2421" text-anchor="end">Joint trained head (1,857)</text>
+          <rect x="235" y="62" width="101" height="18" rx="2" fill="#c97b7c"/>
+          <text x="342" y="75" font-size="11" fill="#8b2627">0.856 (top5 0.945)</text>
+          <rect x="555" y="62" width="39" height="18" rx="2" fill="#c97b7c"/>
+          <text x="600" y="75" font-size="11" fill="#8b2627">0.666</text>
+
+          <!-- Row 2: Clean 1,857 head (0.857, macro 0.707) -->
+          <text x="226" y="106" font-size="11.5" fill="#1c2421" text-anchor="end">Clean 1,857-class head</text>
+          <rect x="235" y="92" width="110" height="18" rx="2" fill="#6b9ac4"/>
+          <text x="351" y="105" font-size="11" fill="#234e70">0.857 (top5 0.961)</text>
+          <rect x="555" y="92" width="100.5" height="18" rx="2" fill="#6b9ac4"/>
+          <text x="661" y="105" font-size="11" fill="#234e70">0.707</text>
+
+          <!-- Row 3: Per-order heads (0.863, macro 0.722) -->
+          <text x="226" y="136" font-size="11.5" fill="#1c2421" text-anchor="end">Per-order heads (909 + 948)</text>
+          <rect x="235" y="122" width="165" height="18" rx="2" fill="#4f9475"/>
+          <text x="406" y="135" font-size="11" fill="#1f5c43">0.863</text>
+          <rect x="555" y="122" width="123" height="18" rx="2" fill="#4f9475"/>
+          <text x="684" y="135" font-size="11" fill="#1f5c43">0.722</text>
+
+          <!-- Row 4: Per-family heads (0.869, macro 0.742) -->
+          <text x="226" y="166" font-size="11.5" font-weight="700" fill="#173f2f" text-anchor="end">Per-family heads (21 fam)</text>
+          <rect x="235" y="152" width="220" height="18" rx="2" fill="#1f5c43"/>
+          <text x="461" y="165" font-size="11" font-weight="700" fill="#173f2f">0.869 (tie)</text>
+          <rect x="555" y="152" width="153" height="18" rx="2" fill="#1f5c43"/>
+          <text x="713" y="165" font-size="11" font-weight="700" fill="#173f2f">0.742</text>
+
+          <!-- Row 5: Separate order models (0.870, macro 0.736) -->
+          <text x="226" y="196" font-size="11.5" font-style="italic" fill="#9c5a18" text-anchor="end">2 separate order models</text>
+          <rect x="235" y="182" width="229" height="18" rx="2" fill="#d4944c"/>
+          <text x="470" y="195" font-size="11" font-weight="600" fill="#9c5a18">0.870</text>
+          <rect x="555" y="182" width="144" height="18" rx="2" fill="#d4944c"/>
+          <text x="704" y="195" font-size="11" font-weight="600" fill="#9c5a18">0.736</text>
+        </svg>
+        <figcaption>
+          <strong>Figure 3.</strong> Replacing the collapsed Stage-1 head with a clean 1,857-class head immediately lifted
+          <code>&lt;20</code>-sheet accuracy (+7.8 pts), macro accuracy (+4.1 pts), and top-5 (<code>0.945 → 0.961</code>, exceeding
+          separate models' <code>0.959</code>). Splitting the linear classifier into 21 per-family heads (each with <code>C ≪ 1,024</code>)
+          eliminated the remaining crowding gap completely (<code>0.869 vs 0.870, p=0.38</code>; Ericales <code>0.886 vs 0.885</code>,
+          Sapindales <code>0.852 vs 0.856</code>).
+        </figcaption>
+      </figure>
+
+      <h3>4.3 Order Routing &amp; Proposed Flora Architecture</h3>
+      <ul>
+        <li><strong>Routing accuracy (§13):</strong> Mapping the existing 235-family model's top-5 family probabilities to GBIF orders yields <code>0.961</code> top-1 / <code>0.986</code> top-3 as sampled, or <strong><code>0.919</code> top-1 / <code>0.953</code> top-2 / <code>0.970</code> top-3</strong> reweighted to Africa's true family mix. Big single-family orders (Asterales 0.887, Fabales 0.900) were under-represented at 500 sheets/family.</li>
+        <li><strong>Why shared backbone + cosine-normalized grouped heads wins:</strong> Running the ViT-L backbone <em>once</em> (99.5% of compute) and evaluating soft-routed per-family (or per-tribe/genus inside giant families like Rubiaceae and Fabaceae) heads via <code>P(species) = P(group) × P(species | group)</code> avoids both single-head crowding when <code>C &gt; 1,024</code> and hard router failures — while letting botanists retrain a single family/genus head in ~5 seconds whenever taxonomy changes.</li>
+      </ul>
+    </section>
+
+    <!-- SECTION 5 -->
+    <section id="optimizer">
+      <h2>5. Optimization, Learning Rates &amp; the Scale-Induced Bias-Collapse Bug</h2>
+
+      <div class="callout red">
+        <strong class="lead">Root Cause Discovered (Would Have Hit Every ≥80k-Sheet Run):</strong>
+        Inspecting <code>head_species.bias</code> across Ericales, Sapindales, and Joint exposed a silent scaling failure
+        combining Stage-1 step count with a real bug in <code>timm.optim.muon.Muon.step()</code>.
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Run</th>
+              <th class="num">Train Sheets</th>
+              <th class="num">Classes</th>
+              <th class="num">Stage-1 Steps</th>
+              <th class="num"><code>head_species.bias</code> (min / med / max)</th>
+              <th class="num">Slope <code>b vs log n</code></th>
+              <th class="num">Slope <code>‖w‖ vs log n</code></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><code>eric_order</code> (old Stage 1)</td><td class="num">36,379</td><td class="num">909</td><td class="num">6,060</td><td class="num">−8.5 / −5.4 / −3.2</td><td class="num">+0.71</td><td class="num">+1.95</td></tr>
+            <tr><td><code>sapi_order</code> (old Stage 1)</td><td class="num">47,418</td><td class="num">948</td><td class="num">7,900</td><td class="num">−12.3 / −6.4 / −4.3</td><td class="num">+1.03</td><td class="num">+2.34</td></tr>
+            <tr class="warn-row"><td><code>eric_sapi_joint</code> (old Stage 1)</td><td class="num">83,797</td><td class="num">1,857</td><td class="num">13,964</td><td class="num"><strong>−26.7 / −17.5 / −10.8</strong></td><td class="num"><strong>+2.91</strong></td><td class="num">+2.20</td></tr>
+            <tr class="highlight"><td><code>rubi_wds</code> Stage 1 (<strong>fixed</strong>, 2 ep)</td><td class="num">85,404</td><td class="num">2,008</td><td class="num">7,117</td><td class="num"><strong>−1.96 / +0.08 / +1.66</strong></td><td class="num"><strong>+0.97</strong></td><td class="num">+1.01</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>5.1 Three Interacting Bugs Found &amp; Fixed</h3>
+      <ol>
+        <li><strong>Non-decaying <code>adamw_lr</code> inside <code>timm.optim.muon.Muon.step()</code>:</strong> PyTorch LR schedulers only decay <code>group["lr"]</code>, whereas <code>Muon.step()</code> passes <code>group["adamw_lr"]</code> to 1D biases and LayerNorms. Every bias stayed stuck at the full initial <code>lr=0.005</code> for all 13,964 Stage-1 steps. <em>Fix:</em> <code>_MuonSyncLR</code> subclass syncing <code>group["adamw_lr"] = group["lr"]</code> on every step.</li>
+        <li><strong>Short second-moment memory + zero weight decay in Stage 1:</strong> <code>create_optimizer_v2(trainable, opt="nadamuon")</code> defaulted to <code>weight_decay=0.0</code> and <code>beta2=0.95</code> (14-step half-life). Between positive sightings ~700 steps apart, rare-class biases were marched downward at −0.005/step into a −6.7-logit hole that Stage 2 (<code>lr=1e-4</code>) could never recover from. <em>Fix:</em> pure <code>AdamW(betas=(0.9, 0.999), wd=0.01 on weights / 0.0 on biases)</code> for Stage 1, 2 epochs on ≥80k datasets, plus <strong>centered log-prior bias initialization</strong> (<code>log(c) − mean(log(c))</code> clamped to <code>[−3, +3]</code> — note clamping raw <code>log(p)</code> at −6 failed at <code>C=2,008</code> because every class has <code>log(p) &lt; −6</code>).</li>
+        <li><strong>Explicit parameter routing in Stage 2:</strong> Passing a flat parameter list sent classifier head matrices through Muon instead of AdamW. <em>Fix:</em> Muon on 2D backbone blocks only (<code>wd=0.01</code>); AdamW fallback (<code>betas=(0.9, 0.999)</code>) on embeddings, norms/biases (<code>wd=0</code>), and classification heads with <code>--head-lr-mult 3.0</code> + 1-epoch linear warmup (<code>start_factor=0.3</code>).</li>
+      </ol>
+
+      <h3>5.2 Empirical Stage-2 Learning-Rate Sweep (Rubiaceae WebDataset, eff_batch = 24)</h3>
+      <p>
+        400 optimizer steps (9,600 training sheets) per candidate starting from the same frozen Stage-1 checkpoint,
+        evaluated on a fixed 3,000-sheet stratified held-out slice with <code>_MuonSyncLR</code> (<code>wd=0.01</code>,
+        <code>head_lr_mult=3.0</code>):
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Stage-2 Backbone LR (Head LR)</th>
+              <th class="num">Val Top-1</th>
+              <th class="num">&lt;20-Sheet Acc</th>
+              <th class="num">Val Loss</th>
+              <th class="num">Train Loss (end)</th>
+              <th class="num"><code>slope(b vs log n)</code></th>
+              <th>Assessment</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><code>5e-5</code> (<code>1.5e-4</code>)</td><td class="num">0.4983</td><td class="num">0.0426</td><td class="num">4.4828</td><td class="num">3.7968</td><td class="num">+0.01</td><td>Under-stepping</td></tr>
+            <tr><td><code>1e-4</code> (<code>3.0e-4</code>)</td><td class="num">0.5207</td><td class="num"><strong>0.0638</strong></td><td class="num">4.2860</td><td class="num"><strong>3.7788</strong></td><td class="num">+0.02</td><td>Previous default; rock-stable</td></tr>
+            <tr class="highlight"><td><strong><code>1.5e-4</code> (<code>4.5e-4</code>) *(chosen)*</strong></td><td class="num" colspan="5" style="text-align:center;">Midpoint between 1e-4 stability and 2e-4 speed</td><td>New default in <code>train_herbarium.py</code></td></tr>
+            <tr><td><code>2e-4</code> (<code>6.0e-4</code>)</td><td class="num"><strong>0.5470</strong></td><td class="num">0.0255</td><td class="num"><strong>4.1348</strong></td><td class="num">4.4418</td><td class="num">+0.04</td><td>Fastest val gain, train loss rising</td></tr>
+            <tr class="warn-row"><td><code>3e-4</code> (<code>9.0e-4</code>)</td><td class="num">0.4837</td><td class="num">0.0213</td><td class="num">4.3338</td><td class="num">4.6744</td><td class="num">+0.06</td><td>Too hot — destabilizes backbone</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        <strong>Live validation on <code>rubi_wds</code> Stage 1 (2,008 species, 85,404 train):</strong> With AdamW <code>lr=0.003</code>
+        + centered log-prior bias init, Stage 1 reached <strong><code>0.7356</code> top-1 / <code>0.9073</code> top-5 / <code>3.1609</code> val_loss
+        in just 2 epochs (35 min)</strong> — beating <code>eric_sapi_joint</code>'s old 4-epoch / 85-min Stage 1 (<code>0.7285</code> /
+        <code>0.8483</code> / <code>3.4134</code>) with zero bias collapse (<code>slope = +0.97</code>).
+      </p>
+    </section>
+
+    <!-- SECTION 6 -->
+    <section id="systems">
+      <h2>6. Systems Engineering, Throughput &amp; Cost Scaling</h2>
+
+      <h3>6.1 Nearly Doubling Local 2× RTX 3090 Throughput (ViT-L @ 640, bf16-mixed)</h3>
+
+      <figure>
+        <svg viewBox="0 0 760 215" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="2x RTX 3090 throughput progression">
+          <rect x="0" y="0" width="760" height="215" fill="#fcfdfb"/>
+          <text x="16" y="22" font-size="13.5" font-weight="700" fill="#1c2421">2× RTX 3090 Training Speed Progression (ViT-L DINOv3 @ 640 px, eff_batch = 24)</text>
+          <text x="16" y="39" font-size="11.5" fill="#52605a">Measured training sheets/sec across both GPUs · Equivalent time for an 85k-sheet, 20-epoch Stage-2 run shown on right</text>
+
+          <!-- x=285..655 (0..32 sh/s => 11.56 px per sh/s) -->
+          <g stroke="#e4eae6" stroke-width="1">
+            <line x1="285" y1="54" x2="285" y2="188"/>
+            <line x1="401" y1="54" x2="401" y2="188"/>
+            <line x1="516" y1="54" x2="516" y2="188"/>
+            <line x1="632" y1="54" x2="632" y2="188"/>
+          </g>
+          <g font-size="10.5" fill="#52605a" text-anchor="middle">
+            <text x="285" y="203">0</text><text x="401" y="203">10 sh/s</text>
+            <text x="516" y="203">20 sh/s</text><text x="632" y="203">30 sh/s</text>
+          </g>
+
+          <!-- Bar 1: Stock 3090 (~14.8 sh/s) -->
+          <text x="275" y="75" font-size="11.5" fill="#1c2421" text-anchor="end">Stock 3090 + grad-ckpt (b=12)</text>
+          <rect x="285" y="60" width="171" height="20" rx="3" fill="#9fb0a8"/>
+          <text x="462" y="74" font-size="11.5" fill="#52605a">~14.8 sh/s · ~32 h</text>
+
+          <!-- Bar 2: gpu-unlock + 300W (19.9 sh/s) -->
+          <text x="275" y="109" font-size="11.5" fill="#1c2421" text-anchor="end">+ gpu-unlock &amp; 300 W power cap</text>
+          <rect x="285" y="94" width="230" height="20" rx="3" fill="#6b9ac4"/>
+          <text x="521" y="108" font-size="11.5" fill="#234e70">19.9 sh/s (+35%) · ~24 h</text>
+
+          <!-- Bar 3: + no-grad-ckpt b=6 a=2 (23.9 sh/s) -->
+          <text x="275" y="143" font-size="11.5" fill="#1c2421" text-anchor="end">+ no-grad-ckpt (b=6, accum=2)</text>
+          <rect x="285" y="128" width="276" height="20" rx="3" fill="#4f9475"/>
+          <text x="567" y="142" font-size="11.5" fill="#1f5c43">23.9 sh/s (+20%) · ~20 h</text>
+
+          <!-- Bar 4: + torch.compile(backbone) DDP (29.1 sh/s) -->
+          <text x="275" y="177" font-size="11.5" font-weight="700" fill="#173f2f" text-anchor="end">+ torch.compile(backbone) DDP</text>
+          <rect x="285" y="162" width="336" height="20" rx="3" fill="#1f5c43"/>
+          <text x="627" y="176" font-size="11.5" font-weight="700" fill="#173f2f">29.1 sh/s (+22%) · ~16.5 h</text>
+        </svg>
+        <figcaption>
+          <strong>Figure 4.</strong> Cumulative throughput improvements on 2× RTX 3090. Disabling gradient checkpointing with
+          micro-batching works because 1,600 tokens at 640 px already saturate Ampere tensor cores at batch 4–6, eliminating
+          ~25% activation recomputation. Compiling <code>model.backbone</code> under PyTorch 2.10 DDP adds another +21.7%
+          while <em>reducing</em> peak VRAM by 0.5 GB (<code>18.3 / 19.0 GB</code> live during <code>rubi_wds</code>).
+        </figcaption>
+      </figure>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Grad-Checkpoint / Compile Config (ViT-L @ 640)</th>
+              <th class="num">Batch × Accum</th>
+              <th class="num">Peak VRAM (1-GPU synth)</th>
+              <th class="num">2-GPU Throughput</th>
+              <th class="num">vs Unlocked Baseline</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><code>full</code> grad-ckpt, uncompiled *(old recipe)*</td><td class="num">12 × 1</td><td class="num">6.78 GB</td><td class="num">19.9 sh/s</td><td class="num">baseline</td></tr>
+            <tr><td><code>full</code> grad-ckpt, uncompiled</td><td class="num">20 × 1</td><td class="num">8.79 GB</td><td class="num">21.1 sh/s</td><td class="num">+6.2%</td></tr>
+            <tr><td><code>half</code> (12/24 blocks), uncompiled</td><td class="num">16 × 1</td><td class="num">20.47 GB</td><td class="num">23.1 sh/s</td><td class="num">+16.5%</td></tr>
+            <tr><td><code>none</code>, uncompiled</td><td class="num">4 × 3</td><td class="num">12.93 GB</td><td class="num">23.5 sh/s</td><td class="num">+18.2%</td></tr>
+            <tr><td><code>none</code>, uncompiled</td><td class="num">6 × 2</td><td class="num">16.63 GB</td><td class="num">23.9 sh/s</td><td class="num">+20.1%</td></tr>
+            <tr class="highlight"><td><strong><code>none</code> + <code>torch.compile(backbone)</code> DDP</strong></td><td class="num"><strong>6 × 2</strong></td><td class="num"><strong>16.16 GB</strong></td><td class="num"><strong>29.1 sh/s</strong></td><td class="num"><strong>+46.2%</strong></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>6.2 Storage, DALI &amp; Trainer Reliability Engineering</h3>
+      <ul>
+        <li><strong>WebDataset shards on bulk HDD storage:</strong> <code>pack_shards.py</code> packed 112,092 Rubiaceae sheets (1024 px, 130 KB/sheet) into 113 sequential <code>.tar</code>/<code>.idx</code> shards (14.58 GB) at 294 sh/s (0 skipped). Reading them directly off a spinning SATA NTFS drive via DALI <code>fn.readers.webdataset</code> + CPU decode achieved <strong>108.1 sh/s</strong> (~3.7× training demand) and keeps both GPUs at 96–100% during live <code>rubi_wds</code> training — freeing the NVMe SSD for checkpoints and active staging.</li>
+        <li><strong>CPU DALI JPEG decode by default (<code>--gpu-dali-decode</code> opt-out):</strong> Eliminates multi-GB GPU allocation crashes on oversized legacy scans and frees ~3–4 GB VRAM per card.</li>
+        <li><strong>Multi-GPU <code>torch.compile</code> safety:</strong> Resetting the compiler cache (<code>torch.compiler.reset()</code>) after <code>unfreeze_all()</code> prevents Stage 2 from silently replaying Stage 1's frozen no-grad graph; stripping <code>._orig_mod.</code> in <code>on_save_checkpoint()</code> keeps every checkpoint 100% compatible with <code>identify_herbarium.py</code> and <code>score_ood.py</code>.</li>
+        <li><strong>Pipeline fixes in <code>train_herbarium.py</code>:</strong> Post-split herbarium-balanced <code>--max-per-class</code> on train only; seeded shuffle of <code>df_train</code> before DALI truncation; omitting 0-weight auxiliary heads to enable <code>DDPStrategy(find_unused_parameters=False)</code>; <code>&lt;output_dir&gt;/STOP</code> graceful early stop; rank-0-only sidecars/WandB/test-loader; <code>bf16</code> post-training temperature calibration (2× faster) logged to WandB summary.</li>
+        <li><strong>Updated continental-flora compute cost:</strong> At 29 sh/s locally, 1.7 M continental training sheets × 20 epochs (34 M sheet-passes) drops from ~25 days to <strong>~13.5 days on 2× RTX 3090</strong> (~4 days on 4× H100 / ~8 days on 4× RTX 4090).</li>
+      </ul>
+    </section>
+
+    <!-- SECTION 7 -->
+    <section id="recipe">
+      <h2>7. Current Best Training &amp; Inference Recipe</h2>
+
+      <pre><code>PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True python train_herbarium.py \
+  --sources /mnt/e/&lt;Taxon&gt;/shards/manifest.csv:/mnt/e/&lt;Taxon&gt;/shards \
+  --output-dir /media/ggosline/linuxdata/&lt;Taxon&gt;/runs_wds \
+  --model vit_large_patch16_dinov3.lvd1689m --image-sz 640 \
+  --batch-size 6 --accum 2 --no-grad-checkpoint \
+  --stage1-epochs 2 --stage1-lr 0.003 \
+  --stage2-epochs 20 --stage2-lr 0.00015 --weight-decay 0.01 --head-lr-mult 3.0 --warmup-epochs 1 \
+  --hierarchical --genus-weight 0.5 --family-weight 0.25 \
+  --init-from auto --sparse-threshold 5 --max-per-class 150 \
+  --num-gpus 2 --num-workers 8</code></pre>
+
+      <ul>
+        <li><strong>Inference defaults:</strong> Post-hoc temperature scaling (fitted on unadjusted validation logits) + <code>--logit-adjust -0.5</code> (cancels common-species prior bias without retraining) + relative Mahalanobis novelty score (see <code>docs/novelty_and_mislabel_detection.md</code>).</li>
+        <li><strong>Small vs. large runs:</strong> Use <code>--stage1-epochs 4</code> for small family runs (&lt;20k train sheets) and <code>--stage1-epochs 2</code> for large runs (≥60k train sheets); set <code>--family-weight 0.0</code> for single-family models (head automatically omitted).</li>
+      </ul>
+    </section>
+
+    <!-- SECTION 8 -->
+    <section id="roadmap">
+      <h2>8. Active Runs, Planned Experiments &amp; Paper Structure</h2>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Item</th>
+              <th>Status</th>
+              <th>Scientific Question Answered for the Paper</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Rubiaceae WebDataset run (<code>rubi_wds</code>)</strong><br>2,008 spp / 194 gen, 85,404 train / 15,539 held-out</td>
+              <td><span class="badge done">Complete (0.901 @ τ=−0.5)</span></td>
+              <td><strong>0.8945 raw / 0.9010 (τ=−0.5)</strong>, top-5 0.9726, macro 0.823 → <strong>0.861</strong>, <code>&lt;20</code> 0.738 → <strong>0.814</strong> in 18.3 h (54.8 min/ep) off HDD shards; zero bias collapse (<code>slope=+0.97</code>).</td>
+            </tr>
+            <tr>
+              <td><strong>Cosine-normalized &amp; soft-routed multi-head eval</strong><br>on <code>rubi_wds</code> &amp; <code>eric_sapi_joint</code></td>
+              <td><span class="badge done">Complete</span></td>
+              <td>Cosine (no-bias) heads lost −0.7 to −0.8 pts vs linear heads + τ=−0.5. Realistic predicted-family soft routing on <code>eric_sapi_joint</code> hit <strong>0.866</strong> (macro 0.740, family router 0.990); on fixed <code>rubi_wds</code>, the trained 2,008-class head (0.8945 / 0.9010) already beat soft-routed per-genus heads (0.892).</td>
+            </tr>
+            <tr>
+              <td><strong>R2 Archive pull + Gentianales non-Rubiaceae</strong><br>11 R2 packs (251k unique) + 66,436 cropped Gentianales</td>
+              <td><span class="badge done">Complete (Sharded)</span></td>
+              <td>All 11 R2 projects packed to <code>/mnt/e</code> (251,279 unique sheets, 298 fam); 66,436 non-Naturalis Gentianales (1,069 spp ≥5, 161 gen, 4 fam; 51,660 train / 9,244 held-out) packed to <code>/mnt/e/Gentianales/shards/</code> (8.61 GB, temp NVMe cleaned).</td>
+            </tr>
+            <tr>
+              <td><strong>Gentianales non-Rubiaceae (<code>gent_nonrubi_from_rubi</code>)</strong><br>4 fam, 1,069 spp / 161 gen, 51,660 train / 9,244 held-out</td>
+              <td><span class="badge done">Complete (0.887 @ τ=−0.5)</span></td>
+              <td>Initialized from <code>rubi_wds</code> (Stage 1 hit 0.830 / 0.952 top-5 frozen); Stage 2 hit <strong>0.8831 raw / 0.8865 (τ=−0.5)</strong>, top-5 0.9685, genus 0.9725, family <strong>0.9970</strong>, macro 0.773 → <strong>0.811</strong> (zero bias collapse, <code>slope=+0.96</code>).</td>
+            </tr>
+            <tr>
+              <td><strong>Model Merging Suite (TIES, Soup &amp; WiSE-FT)</strong><br>Ericales+Sapindales, Full Gentianales &amp; 3-Order Annonaceae probe</td>
+              <td><span class="badge done">Complete (3-Order Soup 0.825!)</span></td>
+              <td><strong>Exp 1 (17.6k sheets):</strong> TIES (<code>0.8554</code>) &amp; Soup (<code>0.8549</code>) sit within −1.04 pts of 24-hr joint (<code>0.8658</code>) at zero training cost. <strong>Exp 2 (Full Gentianales, 24.8k sheets):</strong> WiSE-FT <code>α=0.35</code> + refit 5-fam heads hit <strong>0.8813 / 0.8844 (τ=−0.5)</strong> vs 0.8902 separate (−0.59 pts!). <strong>Exp 3 (Unseen Annonaceae):</strong> <strong>3-Order Model Soup <code>(eric+sapi+rubi)/3</code> hit 0.8245 all / 0.8383 no-coords</strong> (<code>+1.61 pts, p=0.012</code> vs 24-hr joint; beats dedicated Annonaceae <code>0.811/0.819</code>!); <code>gent_wise_0.35</code> hit <strong>0.8209 / 0.8335</strong>, beating both parents!</td>
+            </tr>
+            <tr>
+              <td><strong>Taxonomic Clustering &amp; Interpretability Ablations</strong><br><code>clustering_explorer.html</code> &amp; <code>rothmannia_interpretability.html</code></td>
+              <td><span class="badge done">Complete</span></td>
+              <td>Unsupervised Rubiaceae tribes (<code>NMI=0.668</code>), Ericales vs Sapindales centroids (<code>ARI=0.778</code>), unseen Annonaceae species clustering (<code>NMI=0.60–0.71</code>), and cryptic-split candidates (<em>Trichoscypha smythei</em> 2,028 km). Causal ablations (322 <em>Rothmannia</em> + 2,000 Rubiaceae): <strong>Labels Masked 91.6%/89.8% (zero shortcut)</strong>; <strong>64px Patch-Scramble 84.2%/83.7%</strong> vs <strong>Low-Pass 160px 79.5%/75.5%</strong> &amp; <strong>Pure Silhouette 29.2%/30.4%</strong> — fine local venation/texture dominates coarse leaf silhouette.</td>
+            </tr>
+            <tr>
+              <td><strong>Environmental Signal &amp; Botanical Trait Probes</strong><br><code>environmental_signal.html</code> &amp; <code>botanical_traits_probe.html</code></td>
+              <td><span class="badge done">Complete</span></td>
+              <td><strong>Wet vs. Dry (94,422 sheets w/ WorldClim):</strong> survives disjoint herbaria (<code>AUC=0.954</code>), unseen Rubiaceae genera (<code>0.941</code>), unseen families (<code>0.831, r=+0.536</code>), <strong>zero-shot unseen Annonaceae (<code>AUC=0.944, r=+0.486</code>)</strong>, and within-species clines (72–79% positive, <code>p &lt; 10⁻¹²</code>). <strong>548 Flore du Gabon species traits:</strong> zero-shot transfer to unseen Annonaceae decodes Leaf Length (<code>r=+0.922</code>), Secondary Vein Pairs (<code>r=+0.828</code>), Acuminate Apex (<code>AUC=0.968</code>), Indumentum (<code>0.852</code>), and Base (<code>0.821</code>) — while pure aspect ratio <code>L/W</code> is far weaker (<code>r=+0.339</code>), unifying both the 64 px scramble ablation and the rainfall signal.</td>
+            </tr>
+            <tr>
+              <td><strong>Unified 3-Order Mini-Flora (<code>miniflora_3orders</code>)</strong><br>4,934 spp / 568 gen / 26 fam · 220,861 train / 42,374 held-out</td>
+              <td><span class="badge done">Complete (0.8847 @ τ=−0.5!)</span></td>
+              <td><strong>Matches all 4 separate specialists combined on one monolithic head:</strong> <code>0.8815</code> raw vs <code>0.8819</code> separate (<code>p=0.71</code>), <strong><code>0.8847</code> @ τ=−0.5 (<code>+0.28 pts, p=0.013</code>)</strong>, family <code>0.9933</code>, order <code>0.9970</code>, macro <code>0.8235</code>, <code>&lt;20</code> <code>0.7593</code>. Sets new unseen-family Annonaceae record: <strong><code>0.8264</code> all / <code>0.8432</code> no-coords</strong>!</td>
+            </tr>
+            <tr>
+              <td><strong>BioCLIP 2 Benchmark &amp; Unseen Monocot Orchidaceae</strong><br><code>imageomics/bioclip-2</code> (224 px) · 47,131 mainland Orchidaceae (1,181 spp)</td>
+              <td><span class="badge done">Complete</span></td>
+              <td><strong>DINOv3 @ 640 px beats BioCLIP 2 linear probes across every clade:</strong> Annonaceae <code>0.8264 vs 0.7249</code> (<strong>+10.2 pts</strong>), Rubiaceae <code>0.8954 vs 0.8058</code> (<strong>+9.0 pts, p=4e-188</strong>), and unseen monocot Orchidaceae <code>0.7601 vs 0.7360</code> (<strong>+2.41 pts, p=6.4e-6</strong>; beats <code>all-families</code> <code>0.7487</code> too; BioCLIP 2 ZS <code>0.376–0.501</code>). Narrower orchid gap + weak unsupervised orchid genus clustering (<code>NMI=0.164</code> despite <code>93.5%</code> linear genus acc) confirms monocot/floral fine-tuning value.</td>
+            </tr>
+            <tr>
+              <td><strong>African Fabales sharded</strong><br>232,341 CLIP-filtered herbarium sheets (3,921 spp ≥5)</td>
+              <td><span class="badge done">Complete (Sharded)</span></td>
+              <td>237,693 downloaded → 232,341 herbarium sheets kept (97.7%), packed into 233 WebDataset shards (<code>30.14 GB</code>, 0 skipped) at <code>/mnt/e/Fabales/shards/</code>; temp NVMe images cleaned (+37 GB freed).</td>
+            </tr>
+            <tr>
+              <td><strong>Naturalis unseen-herbarium test set</strong><br>(8,102 held-back Ericales sheets via slow queue)</td>
+              <td><span class="badge running">Fetching</span></td>
+              <td>True out-of-institution generalization benchmark (zero Naturalis Ericales sheets in <code>eric_order</code> training), quantifying real-world herbarium domain shift.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout amber">
+        <strong class="lead">Suggested Paper Narrative Arc:</strong>
+        (1) <em>Problem &amp; Continental Sizing</em> — GBIF African herbarium distribution, herbarium confounding, and download/storage realities;
+        (2) <em>Data Efficiency &amp; Long-Tail Trade-offs</em> — Ericales cap ablation (10 → 150) + post-hoc logit adjustment (<code>τ = −0.5</code>);
+        (3) <em>Taxonomic Scaling &amp; Shared-Backbone Architecture</em> — paired progression from single families → Ericales → Sapindales → Joint 2-order → Rubiaceae, demonstrating that ViT-L @ 640 transfers positively across orders (Annonaceae probe) while per-family/grouped heads eliminate <code>C &gt; D</code> head crowding and enable rapid taxonomic updates;
+        (4) <em>Scale-Dependent Optimization Pitfalls</em> — diagnosing Stage-1 bias collapse and fixing it cleanly;
+        (5) <em>Curatorial Safeguards</em> — novelty detection (relative Mahalanobis) and AUM mislabel detection (from <code>docs/novelty_and_mislabel_detection.md</code>) + unseen-herbarium validation on Naturalis Ericales.
+      </div>
+    </section>
+
+    <footer>
+      Generated from experimental logs and <code>FINDINGS_2026-11.md</code> · All metrics are held-out Top-1 on stratified splits with exact McNemar tests where paired.
+    </footer>
+
+  </main>
+</div>
+
+</body>
+</html>

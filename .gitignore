@@ -33,3 +33,6 @@ predictions/
 
 # Local logs / scratch
 *.log
+
+# Standalone Android app (hosted in dedicated repo: ggosline/herbarium-field-id)
+android-app/

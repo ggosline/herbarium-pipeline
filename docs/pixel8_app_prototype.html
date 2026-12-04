@@ -1,0 +1,2285 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Herbarium Field ID — Pixel 8 Offline App Prototype</title>
+<style>
+  :root {
+    --studio-bg: #111613;
+    --studio-panel: #1a221d;
+    --studio-border: #2b3830;
+    --studio-text: #e6efe9;
+    --studio-muted: #93a89b;
+
+    --app-bg: #f6f8f5;
+    --card-bg: #ffffff;
+    --ink: #16211a;
+    --ink-soft: #4e6054;
+    --line: #dfe7e1;
+
+    --forest: #1b5e3a;
+    --forest-soft: #e6f4ec;
+    --forest-border: #a7d7bc;
+
+    --crimson: #b91c1c;
+    --crimson-deep: #7f1d1d;
+    --gold: #f59e0b;
+    --gold-soft: #fef3c7;
+
+    --amber: #b45309;
+    --amber-soft: #fffbeb;
+    --amber-border: #fcd34d;
+
+    --orange: #c2410c;
+    --orange-soft: #fff7ed;
+    --orange-border: #fdba74;
+
+    --shadow-sm: 0 1px 3px rgba(16, 32, 22, 0.08);
+    --shadow-md: 0 6px 20px rgba(16, 32, 22, 0.12);
+    --radius-lg: 18px;
+    --radius-md: 12px;
+  }
+
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+  body {
+    margin: 0;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background: radial-gradient(circle at 20% 10%, #1c2b22 0%, var(--studio-bg) 60%);
+    color: var(--studio-text);
+    min-height: 100vh;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    padding: 20px;
+    gap: 28px;
+  }
+
+  body.fullscreen-mobile {
+    padding: 0;
+    background: var(--app-bg);
+    display: block;
+  }
+
+  /* Studio Side Controls (Desktop) */
+  .studio-sidebar {
+    width: 340px;
+    flex-shrink: 0;
+    background: var(--studio-panel);
+    border: 1px solid var(--studio-border);
+    border-radius: 20px;
+    padding: 20px;
+    position: sticky;
+    top: 20px;
+    box-shadow: 0 20px 50px rgba(0,0,0,0.4);
+  }
+  body.fullscreen-mobile .studio-sidebar { display: none; }
+
+  .studio-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    background: rgba(52, 211, 153, 0.14);
+    color: #6ee7b7;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(52, 211, 153, 0.3);
+  }
+  .studio-sidebar h1 {
+    font-size: 19px;
+    margin: 12px 0 6px;
+    line-height: 1.25;
+  }
+  .studio-sidebar p {
+    font-size: 12.5px;
+    color: var(--studio-muted);
+    line-height: 1.5;
+    margin: 0 0 14px;
+  }
+  .studio-section-title {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    color: var(--studio-muted);
+    margin: 16px 0 8px;
+  }
+  .scenario-btn {
+    width: 100%;
+    text-align: left;
+    background: rgba(255,255,255,0.03);
+    border: 1px solid var(--studio-border);
+    color: var(--studio-text);
+    border-radius: 12px;
+    padding: 10px 12px;
+    margin-bottom: 8px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .scenario-btn:hover {
+    background: rgba(255,255,255,0.07);
+    border-color: #466151;
+    transform: translateY(-1px);
+  }
+  .scenario-btn.active {
+    background: rgba(27, 94, 58, 0.28);
+    border-color: #34d399;
+    box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.3);
+  }
+  .scenario-btn .sc-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 13px;
+    font-weight: 700;
+  }
+  .scenario-btn .sc-sub {
+    font-size: 11.5px;
+    color: var(--studio-muted);
+  }
+  .pill-t1 { background: #991b1b; color: #fef3c7; font-size: 10px; padding: 2px 7px; border-radius: 999px; font-weight: 700; }
+  .pill-t4 { background: #166534; color: #dcfce7; font-size: 10px; padding: 2px 7px; border-radius: 999px; font-weight: 700; }
+  .pill-t2 { background: #92400e; color: #fef3c7; font-size: 10px; padding: 2px 7px; border-radius: 999px; font-weight: 700; }
+  .pill-t3 { background: #9a3412; color: #ffedd5; font-size: 10px; padding: 2px 7px; border-radius: 999px; font-weight: 700; }
+
+  .spec-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .spec-box {
+    background: rgba(0,0,0,0.22);
+    border: 1px solid var(--studio-border);
+    border-radius: 10px;
+    padding: 8px 10px;
+  }
+  .spec-box .k { font-size: 10.5px; color: var(--studio-muted); }
+  .spec-box .v { font-size: 13px; font-weight: 700; color: #e6efe9; margin-top: 2px; }
+
+  .mode-toggle-btn {
+    width: 100%;
+    margin-top: 14px;
+    padding: 9px 12px;
+    border-radius: 10px;
+    border: 1px solid #3c5346;
+    background: #223028;
+    color: #d1fae5;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .mode-toggle-btn:hover { background: #2b3d33; }
+
+  /* Pixel 8 Phone Shell */
+  .phone-stage {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+  body.fullscreen-mobile .phone-stage {
+    display: block;
+    width: 100%;
+  }
+
+  .pixel-bezel {
+    width: 412px;
+    height: 868px;
+    background: #0d100e;
+    border-radius: 44px;
+    padding: 11px;
+    box-shadow:
+      0 30px 70px rgba(0,0,0,0.65),
+      0 0 0 2px #363f3a,
+      inset 0 0 0 2px #202623;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+  }
+  body.fullscreen-mobile .pixel-bezel {
+    width: 100%;
+    height: 100vh;
+    border-radius: 0;
+    padding: 0;
+    box-shadow: none;
+  }
+
+  .phone-screen {
+    flex: 1;
+    background: var(--app-bg);
+    border-radius: 34px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    color: var(--ink);
+    position: relative;
+  }
+  body.fullscreen-mobile .phone-screen {
+    border-radius: 0;
+  }
+
+  /* Android Status Bar */
+  .status-bar {
+    height: 30px;
+    background: #143624;
+    color: #e8f5ee;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 18px;
+    font-size: 11.5px;
+    font-weight: 600;
+    flex-shrink: 0;
+    position: relative;
+  }
+  .camera-punch {
+    width: 12px;
+    height: 12px;
+    background: #050706;
+    border-radius: 50%;
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    box-shadow: 0 0 0 1px rgba(255,255,255,0.12);
+  }
+  body.fullscreen-mobile .camera-punch { display: none; }
+
+  .status-icons {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+  }
+  .offline-chip-mini {
+    background: rgba(110, 231, 183, 0.22);
+    color: #a7f3d0;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 700;
+  }
+
+  /* App Top Header */
+  .app-header {
+    background: linear-gradient(135deg, #143624 0%, #1d4d33 100%);
+    color: #fff;
+    padding: 10px 14px 12px;
+    flex-shrink: 0;
+  }
+  .app-header-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .app-brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .app-logo {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    background: rgba(255,255,255,0.14);
+    display: grid;
+    place-items: center;
+    font-size: 16px;
+  }
+  .app-title {
+    font-size: 15px;
+    font-weight: 800;
+    letter-spacing: -0.01em;
+    line-height: 1.1;
+  }
+  .app-subtitle {
+    font-size: 10.5px;
+    color: #b7e4ca;
+    margin-top: 1px;
+  }
+  .pack-pill {
+    background: rgba(255,255,255,0.14);
+    border: 1px solid rgba(255,255,255,0.22);
+    color: #fff;
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 5px 9px;
+    border-radius: 999px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .pack-pill:hover { background: rgba(255,255,255,0.22); }
+  .pack-dot { width: 6px; height: 6px; border-radius: 50%; background: #4ade80; }
+
+  /* Main Scrollable Body */
+  .app-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 12px 12px 20px;
+    scroll-behavior: smooth;
+  }
+  .app-body::-webkit-scrollbar { width: 5px; }
+  .app-body::-webkit-scrollbar-thumb { background: #cbd5cf; border-radius: 99px; }
+
+  .tab-panel { display: none; }
+  .tab-panel.active { display: block; }
+
+  /* Camera Viewfinder Mode */
+  .submode-bar {
+    display: flex;
+    background: #e6ede8;
+    border-radius: 11px;
+    padding: 3px;
+    margin-bottom: 10px;
+    gap: 3px;
+  }
+  .submode-btn {
+    flex: 1;
+    border: none;
+    background: transparent;
+    color: var(--ink-soft);
+    font-size: 12px;
+    font-weight: 700;
+    padding: 6px 8px;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .submode-btn.active {
+    background: #fff;
+    color: var(--forest);
+    box-shadow: var(--shadow-sm);
+  }
+
+  .viewfinder-card {
+    background: #101512;
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+    position: relative;
+    box-shadow: var(--shadow-md);
+  }
+  .viewfinder-stage {
+    height: 318px;
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    background: #1b221e;
+  }
+  .viewfinder-stage img.custom-photo {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .sheet-guide {
+    position: absolute;
+    inset: 18px 28px;
+    border: 2px dashed rgba(255, 255, 255, 0.55);
+    border-radius: 10px;
+    pointer-events: none;
+  }
+  .sheet-guide::before {
+    content: "ALIGN HERBARIUM SHEET OR NEWSPAPER";
+    position: absolute;
+    top: -10px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: rgba(16, 21, 18, 0.82);
+    color: #d1fae5;
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    padding: 2px 8px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .vf-badge-tl {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    background: rgba(16, 21, 18, 0.78);
+    color: #e2f5ea;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 3px 8px;
+    border-radius: 999px;
+    backdrop-filter: blur(4px);
+  }
+  .vf-badge-br {
+    position: absolute;
+    bottom: 10px;
+    right: 10px;
+    background: rgba(16, 21, 18, 0.78);
+    color: #fde68a;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 3px 8px;
+    border-radius: 999px;
+  }
+
+  .vf-controls {
+    background: #121815;
+    padding: 12px 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .vf-side-btn {
+    background: rgba(255,255,255,0.1);
+    color: #eef5f0;
+    border: none;
+    border-radius: 12px;
+    padding: 8px 11px;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .vf-side-btn:hover { background: rgba(255,255,255,0.18); }
+
+  .shutter-btn {
+    width: 60px;
+    height: 60px;
+    border-radius: 50%;
+    border: 4px solid #fff;
+    background: transparent;
+    padding: 4px;
+    cursor: pointer;
+    transition: transform 0.1s ease;
+  }
+  .shutter-btn:active { transform: scale(0.92); }
+  .shutter-inner {
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+    background: #fff;
+    display: grid;
+    place-items: center;
+    color: var(--forest);
+    font-size: 18px;
+  }
+
+  /* Inference Overlay */
+  .infer-overlay {
+    position: absolute;
+    inset: 0;
+    background: rgba(14, 24, 18, 0.88);
+    backdrop-filter: blur(5px);
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    z-index: 30;
+    padding: 24px;
+    text-align: center;
+  }
+  .infer-overlay.show { display: flex; }
+  .spinner {
+    width: 44px;
+    height: 44px;
+    border: 4px solid rgba(110, 231, 183, 0.25);
+    border-top-color: #34d399;
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+    margin-bottom: 14px;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .infer-title { font-size: 15px; font-weight: 800; }
+  .infer-sub { font-size: 11.5px; color: #a7f3d0; margin-top: 5px; }
+  .infer-bar-track {
+    width: 210px;
+    height: 6px;
+    background: rgba(255,255,255,0.15);
+    border-radius: 99px;
+    overflow: hidden;
+    margin-top: 12px;
+  }
+  .infer-bar-fill {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, #34d399, #fbbf24);
+    transition: width 0.25s ease;
+  }
+
+  /* Scenario Quick Chips inside App */
+  .quick-scenarios {
+    margin-top: 10px;
+    background: var(--card-bg);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    padding: 10px;
+  }
+  .qs-label {
+    font-size: 10.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--ink-soft);
+    margin-bottom: 7px;
+  }
+  .qs-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+  .qs-chip {
+    border: 1px solid var(--line);
+    background: #f9fbf9;
+    border-radius: 9px;
+    padding: 7px 8px;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--ink);
+    cursor: pointer;
+    text-align: left;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .qs-chip.active {
+    border-color: var(--forest);
+    background: var(--forest-soft);
+    color: var(--forest);
+  }
+
+  /* HERO NOVELTY BANNERS (Prominent!) */
+  .novelty-hero {
+    border-radius: var(--radius-lg);
+    padding: 14px;
+    margin-bottom: 11px;
+    position: relative;
+    overflow: hidden;
+    box-shadow: var(--shadow-md);
+  }
+
+  /* Tier 1 — POSSIBLE NEW SPECIES (Crimson-Gold High Prominence!) */
+  .novelty-hero.tier-1 {
+    background: linear-gradient(135deg, #7f1d1d 0%, #b91c1c 58%, #9a3412 100%);
+    color: #fff;
+    border: 2px solid #fbbf24;
+    box-shadow: 0 8px 26px rgba(185, 28, 28, 0.34);
+  }
+  .novelty-hero.tier-1::after {
+    content: "";
+    position: absolute;
+    top: -30px;
+    right: -30px;
+    width: 110px;
+    height: 110px;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(251,191,36,0.32), transparent 70%);
+    pointer-events: none;
+  }
+
+  /* Tier 2 — NOVEL / UNCERTAIN SPECIES (Amber) */
+  .novelty-hero.tier-2 {
+    background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
+    color: #78350f;
+    border: 2px solid #f59e0b;
+  }
+
+  /* Tier 3 — OUT-OF-DISTRIBUTION (Orange) */
+  .novelty-hero.tier-3 {
+    background: linear-gradient(135deg, #fff7ed 0%, #ffedd5 100%);
+    color: #7c2d12;
+    border: 2px solid #fb923c;
+  }
+
+  /* Tier 4 — RECOGNISED TAXON (Forest Green) */
+  .novelty-hero.tier-4 {
+    background: linear-gradient(135deg, #ecfdf5 0%, #dcfce7 100%);
+    color: #14532d;
+    border: 1.5px solid #86efac;
+  }
+
+  .nh-top-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .nh-kicker {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    padding: 3px 8px;
+    border-radius: 999px;
+    margin-bottom: 6px;
+  }
+  .tier-1 .nh-kicker { background: #fbbf24; color: #450a0a; }
+  .tier-2 .nh-kicker { background: #f59e0b; color: #fff; }
+  .tier-3 .nh-kicker { background: #ea580c; color: #fff; }
+  .tier-4 .nh-kicker { background: #16a34a; color: #fff; }
+
+  .nh-headline {
+    font-size: 16.5px;
+    font-weight: 900;
+    line-height: 1.2;
+    letter-spacing: -0.01em;
+  }
+  .nh-desc {
+    font-size: 12px;
+    line-height: 1.42;
+    margin-top: 5px;
+    opacity: 0.94;
+  }
+
+  /* RMD Novelty Percentile Meter */
+  .rmd-meter-box {
+    margin-top: 10px;
+    padding: 8px 10px;
+    border-radius: 11px;
+    background: rgba(0, 0, 0, 0.18);
+  }
+  .tier-2 .rmd-meter-box, .tier-3 .rmd-meter-box, .tier-4 .rmd-meter-box {
+    background: rgba(255, 255, 255, 0.68);
+  }
+  .rmd-meter-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    font-weight: 700;
+    margin-bottom: 5px;
+  }
+  .rmd-track {
+    height: 8px;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #22c55e 0%, #eab308 72%, #f97316 88%, #ef4444 100%);
+    position: relative;
+  }
+  .rmd-marker {
+    position: absolute;
+    top: -4px;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: #fff;
+    border: 3px solid #111;
+    transform: translateX(-50%);
+    box-shadow: 0 2px 6px rgba(0,0,0,0.4);
+  }
+  .rmd-ticks {
+    display: flex;
+    justify-content: space-between;
+    font-size: 9.5px;
+    opacity: 0.78;
+    margin-top: 4px;
+  }
+
+  .reason-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 9px;
+  }
+  .reason-chip {
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: rgba(255,255,255,0.16);
+    border: 1px solid rgba(255,255,255,0.28);
+  }
+  .tier-2 .reason-chip, .tier-3 .reason-chip, .tier-4 .reason-chip {
+    background: rgba(255,255,255,0.85);
+    border-color: rgba(0,0,0,0.12);
+    color: inherit;
+  }
+
+  /* Hero CTA inside Tier 1/2 */
+  .hero-cta-btn {
+    width: 100%;
+    margin-top: 11px;
+    border: none;
+    border-radius: 11px;
+    padding: 10px 12px;
+    font-size: 12.5px;
+    font-weight: 800;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    transition: transform 0.1s ease;
+  }
+  .hero-cta-btn:active { transform: scale(0.98); }
+  .tier-1 .hero-cta-btn {
+    background: #fbbf24;
+    color: #450a0a;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.25);
+  }
+  .tier-1 .hero-cta-btn.flagged {
+    background: #fef3c7;
+    color: #7f1d1d;
+  }
+  .tier-2 .hero-cta-btn {
+    background: #d97706;
+    color: #fff;
+  }
+
+  /* Specimen Thumbnail Strip in Result */
+  .result-photo-strip {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: var(--card-bg);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    padding: 9px;
+    margin-bottom: 10px;
+    box-shadow: var(--shadow-sm);
+  }
+  .result-thumb {
+    width: 62px;
+    height: 76px;
+    border-radius: 8px;
+    overflow: hidden;
+    flex-shrink: 0;
+    border: 1px solid var(--line);
+    background: #222;
+    display: grid;
+    place-items: center;
+  }
+  .result-thumb img { width: 100%; height: 100%; object-fit: cover; }
+  .result-meta { flex: 1; min-width: 0; }
+  .result-meta .rm-title {
+    font-size: 13px;
+    font-weight: 800;
+    color: var(--ink);
+  }
+  .result-meta .rm-sub {
+    font-size: 11px;
+    color: var(--ink-soft);
+    margin-top: 2px;
+    line-height: 1.35;
+  }
+  .meta-pill-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 5px;
+  }
+  .mini-pill {
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 6px;
+    background: #eef3ef;
+    color: #2f4537;
+  }
+  .mini-pill.green { background: #dcfce7; color: #166534; }
+
+  /* Excluded Taxa Expandable Notice (from space/app.py!) */
+  .excluded-card {
+    background: #fffbeb;
+    border: 1px solid #fcd34d;
+    border-radius: var(--radius-md);
+    padding: 9px 11px;
+    margin-bottom: 10px;
+    font-size: 11.5px;
+    color: #78350f;
+  }
+  .excluded-toggle {
+    width: 100%;
+    background: none;
+    border: none;
+    padding: 0;
+    color: inherit;
+    font-size: 11.5px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    cursor: pointer;
+    text-align: left;
+  }
+  .excluded-list {
+    margin-top: 7px;
+    padding-top: 7px;
+    border-top: 1px dashed #f59e0b;
+    display: none;
+    line-height: 1.45;
+  }
+  .excluded-list.open { display: block; }
+
+  /* Taxonomic Rank Cards (mirroring space/app.py) */
+  .rank-card {
+    background: var(--card-bg);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    padding: 11px 12px;
+    margin-bottom: 9px;
+    box-shadow: var(--shadow-sm);
+  }
+  .rank-card.genus-highlight {
+    border-color: var(--forest-border);
+    background: linear-gradient(180deg, #ffffff 0%, #f5fbf7 100%);
+  }
+  .rank-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+  }
+  .rank-title {
+    font-size: 12px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--ink);
+  }
+  .rank-tag {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: #eef2ef;
+    color: var(--ink-soft);
+  }
+  .rank-tag.reliable { background: var(--forest-soft); color: var(--forest); }
+
+  .pred-row {
+    margin-bottom: 7px;
+  }
+  .pred-row:last-child { margin-bottom: 0; }
+  .pred-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    font-size: 12.5px;
+    margin-bottom: 3px;
+  }
+  .pred-name { font-weight: 600; color: var(--ink); }
+  .pred-name.italic { font-style: italic; }
+  .pred-name.top1 { font-weight: 800; }
+  .pred-pct { font-size: 12px; font-weight: 800; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+  .pred-row.is-top .pred-pct { color: var(--forest); }
+  .pred-bar-bg {
+    height: 7px;
+    border-radius: 999px;
+    background: #eaf0ec;
+    overflow: hidden;
+  }
+  .pred-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: #7da68d;
+    transition: width 0.35s ease;
+  }
+  .pred-row.is-top .pred-bar-fill { background: var(--forest); }
+  .pred-row.is-warn .pred-bar-fill { background: #d97706; }
+
+  /* Field Collector Form Card */
+  .field-form-card {
+    background: var(--card-bg);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    padding: 11px 12px;
+    margin-bottom: 10px;
+  }
+  .ff-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .ff-label {
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--ink-soft);
+    text-transform: uppercase;
+    margin-bottom: 3px;
+    display: block;
+  }
+  .ff-input {
+    width: 100%;
+    border: 1px solid #cfdcd3;
+    border-radius: 8px;
+    padding: 7px 8px;
+    font-size: 12px;
+    font-family: inherit;
+    color: var(--ink);
+    background: #fbfdfb;
+  }
+  .ff-checkbox-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-top: 8px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .action-bar {
+    display: flex;
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .btn-primary {
+    flex: 1;
+    background: var(--forest);
+    color: #fff;
+    border: none;
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-size: 12.5px;
+    font-weight: 800;
+    cursor: pointer;
+  }
+  .btn-primary:hover { background: #14492c; }
+  .btn-secondary {
+    background: #eef3ef;
+    color: var(--ink);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  /* Logbook Tab */
+  .log-stats {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 7px;
+    margin-bottom: 10px;
+  }
+  .log-stat {
+    background: var(--card-bg);
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    padding: 8px;
+    text-align: center;
+  }
+  .log-stat .n { font-size: 18px; font-weight: 900; color: var(--ink); }
+  .log-stat.new-accent .n { color: var(--crimson); }
+  .log-stat .l { font-size: 10px; font-weight: 700; color: var(--ink-soft); }
+
+  .filter-pills {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 10px;
+    overflow-x: auto;
+  }
+  .fpill {
+    border: 1px solid var(--line);
+    background: #fff;
+    color: var(--ink-soft);
+    font-size: 11.5px;
+    font-weight: 700;
+    padding: 6px 10px;
+    border-radius: 999px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .fpill.active {
+    background: var(--forest);
+    color: #fff;
+    border-color: var(--forest);
+  }
+  .fpill.new-only.active {
+    background: var(--crimson);
+    border-color: var(--crimson);
+    color: #fef3c7;
+  }
+
+  .log-card {
+    background: var(--card-bg);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    padding: 10px;
+    margin-bottom: 8px;
+    box-shadow: var(--shadow-sm);
+  }
+  .log-card.is-new {
+    border-left: 4px solid var(--crimson);
+    background: linear-gradient(90deg, #fffafa 0%, #ffffff 35%);
+  }
+  .log-card-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .log-taxon {
+    font-size: 13.5px;
+    font-weight: 800;
+    font-style: italic;
+    color: var(--ink);
+  }
+  .log-meta {
+    font-size: 11px;
+    color: var(--ink-soft);
+    margin-top: 3px;
+    line-height: 1.4;
+  }
+  .log-note {
+    margin-top: 6px;
+    padding: 5px 8px;
+    background: #f5f8f6;
+    border-radius: 7px;
+    font-size: 11px;
+    color: #2f4035;
+  }
+  .export-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-top: 10px;
+  }
+
+  /* Model Packs Tab */
+  .storage-card {
+    background: var(--card-bg);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    padding: 11px 12px;
+    margin-bottom: 10px;
+  }
+  .storage-bar {
+    height: 8px;
+    background: #e5ece7;
+    border-radius: 99px;
+    overflow: hidden;
+    margin: 7px 0 5px;
+  }
+  .storage-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #1b5e3a, #34d399);
+    border-radius: 99px;
+  }
+  .pack-card {
+    background: var(--card-bg);
+    border: 1.5px solid var(--line);
+    border-radius: var(--radius-md);
+    padding: 12px;
+    margin-bottom: 9px;
+  }
+  .pack-card.active-pack {
+    border-color: var(--forest);
+    background: #f6fcf8;
+  }
+  .pack-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .pack-name { font-size: 13.5px; font-weight: 800; color: var(--ink); }
+  .pack-desc { font-size: 11.5px; color: var(--ink-soft); margin-top: 4px; line-height: 1.4; }
+  .pack-specs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 8px;
+  }
+
+  /* Bottom Navigation Bar */
+  .bottom-nav {
+    height: 62px;
+    background: #ffffff;
+    border-top: 1px solid var(--line);
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    flex-shrink: 0;
+  }
+  .nav-btn {
+    border: none;
+    background: transparent;
+    color: var(--ink-soft);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    position: relative;
+  }
+  .nav-btn .ico {
+    font-size: 18px;
+    padding: 2px 14px;
+    border-radius: 999px;
+    transition: background 0.15s ease;
+  }
+  .nav-btn.active { color: var(--forest); }
+  .nav-btn.active .ico { background: var(--forest-soft); }
+  .nav-badge {
+    position: absolute;
+    top: 6px;
+    right: 26%;
+    background: var(--crimson);
+    color: #fff;
+    font-size: 9.5px;
+    font-weight: 800;
+    min-width: 17px;
+    height: 17px;
+    border-radius: 999px;
+    display: grid;
+    place-items: center;
+    padding: 0 4px;
+  }
+
+  /* Toast */
+  .toast {
+    position: absolute;
+    bottom: 72px;
+    left: 50%;
+    transform: translateX(-50%) translateY(20px);
+    background: #14281d;
+    color: #ecfdf5;
+    font-size: 12px;
+    font-weight: 700;
+    padding: 9px 14px;
+    border-radius: 999px;
+    box-shadow: 0 8px 20px rgba(0,0,0,0.32);
+    opacity: 0;
+    pointer-events: none;
+    transition: all 0.22s ease;
+    white-space: nowrap;
+    z-index: 40;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  @media (max-width: 820px) {
+    body { padding: 0; background: var(--app-bg); display: block; }
+    .studio-sidebar { display: none; }
+    .pixel-bezel { width: 100%; height: 100vh; border-radius: 0; padding: 0; box-shadow: none; }
+    .phone-screen { border-radius: 0; }
+    .camera-punch { display: none; }
+  }
+</style>
+</head>
+<body>
+
+  <!-- Desktop Studio Sidebar -->
+  <aside class="studio-sidebar">
+    <div class="studio-badge">🌿 Interactive Pixel 8 Prototype</div>
+    <h1>Herbarium Field ID (Offline)</h1>
+    <p>
+      Mirrors your Gradio Space (<code>space/app.py</code>) — camera-first, novelty verdict above rankings, genus-scoped omitted-species check — upgraded with our verified <strong>226 MB 4-bit ViT-L</strong> and <strong>4.2 MB on-device RMD</strong> novelty detector.
+    </p>
+
+    <div class="studio-section-title">Click a Field Scenario to Preview</div>
+    <div id="sidebar-scenarios"></div>
+
+    <div class="studio-section-title">Verified On-Device Budget (Pixel 8)</div>
+    <div class="spec-grid">
+      <div class="spec-box"><div class="k">Model Format</div><div class="v">INT4-W4 ViT-L</div></div>
+      <div class="spec-box"><div class="k">Total Pack Size</div><div class="v">230.5 MB</div></div>
+      <div class="spec-box"><div class="k">Quant Loss</div><div class="v">0.00 pts ✓</div></div>
+      <div class="spec-box"><div class="k">RMD Novelty</div><div class="v">AUROC 0.965</div></div>
+    </div>
+
+    <button class="mode-toggle-btn" id="toggle-fullscreen-btn">📱 Switch to Full-Screen Phone View</button>
+  </aside>
+
+  <!-- Pixel 8 Phone Shell -->
+  <main class="phone-stage">
+    <div class="pixel-bezel">
+      <div class="phone-screen">
+
+        <!-- Status Bar -->
+        <div class="status-bar">
+          <span>14:22</span>
+          <div class="camera-punch"></div>
+          <div class="status-icons">
+            <span class="offline-chip-mini">✈ OFFLINE</span>
+            <span>GPS 4m</span>
+            <span>86% 🔋</span>
+          </div>
+        </div>
+
+        <!-- App Header -->
+        <header class="app-header">
+          <div class="app-header-row">
+            <div class="app-brand">
+              <div class="app-logo">🌿</div>
+              <div>
+                <div class="app-title">Herbarium Field ID</div>
+                <div class="app-subtitle">Pixel 8 · Tensor G3 · Zero Signal Ready</div>
+              </div>
+            </div>
+            <button class="pack-pill" id="header-pack-pill" title="Switch offline model pack">
+              <span class="pack-dot"></span>
+              <span id="header-pack-label">MegaFlora · INT4</span>
+            </button>
+          </div>
+        </header>
+
+        <!-- Inference Progress Overlay -->
+        <div class="infer-overlay" id="infer-overlay">
+          <div class="spinner"></div>
+          <div class="infer-title">Analyzing Venation &amp; Morphology…</div>
+          <div class="infer-sub" id="infer-step-text">Running ViT-L INT4-W4 (640 px) on Tensor G3</div>
+          <div class="infer-bar-track"><div class="infer-bar-fill" id="infer-bar"></div></div>
+        </div>
+
+        <!-- Scrollable App Body -->
+        <div class="app-body" id="app-body">
+
+          <!-- TAB 1: IDENTIFY -->
+          <section class="tab-panel active" id="tab-identify">
+            <div class="submode-bar">
+              <button class="submode-btn" id="btn-mode-camera">📷 Camera Viewfinder</button>
+              <button class="submode-btn active" id="btn-mode-result">🔬 Latest Result</button>
+            </div>
+
+            <!-- Viewfinder View -->
+            <div id="view-camera" style="display:none;">
+              <div class="viewfinder-card">
+                <div class="viewfinder-stage" id="vf-stage">
+                  <!-- Rendered SVG specimen or user uploaded photo -->
+                  <div class="sheet-guide"></div>
+                  <div class="vf-badge-tl" id="vf-substrate-badge">📰 Newsprint-Tolerant Mode</div>
+                  <div class="vf-badge-br">640 px · INT4-W4</div>
+                </div>
+                <div class="vf-controls">
+                  <label class="vf-side-btn" style="cursor:pointer;">
+                    🖼 Gallery
+                    <input type="file" id="photo-upload" accept="image/*" capture="environment" style="display:none;" />
+                  </label>
+                  <button class="shutter-btn" id="shutter-btn" title="Capture & Identify Offline">
+                    <div class="shutter-inner">📷</div>
+                  </button>
+                  <button class="vf-side-btn" id="flash-btn">⚡ Auto</button>
+                </div>
+              </div>
+
+              <div class="quick-scenarios">
+                <div class="qs-label">Load Field Test Specimen into Viewfinder</div>
+                <div class="qs-grid" id="vf-scenario-chips"></div>
+              </div>
+            </div>
+
+            <!-- Result View -->
+            <div id="view-result">
+              <!-- Prominent Hero Novelty Banner (injected by JS) -->
+              <div id="novelty-hero-slot"></div>
+
+              <!-- Specimen Thumbnail + Quick Metadata -->
+              <div class="result-photo-strip" id="result-photo-strip"></div>
+
+              <!-- Genus-scoped Excluded Rare Taxa Warning -->
+              <div id="excluded-slot"></div>
+
+              <!-- Family / Genus / Species Ranked Cards -->
+              <div id="ranks-slot"></div>
+
+              <!-- Field Collector Metadata + Save to Logbook -->
+              <div class="field-form-card">
+                <div class="rank-header" style="margin-bottom:4px;">
+                  <span class="rank-title">📍 Field Collection Record</span>
+                  <span class="rank-tag" id="gps-badge">4.358°N, 10.417°E · 780m</span>
+                </div>
+                <div class="ff-grid">
+                  <div>
+                    <label class="ff-label" for="inp-collector">Collector &amp; Number</label>
+                    <input class="ff-input" id="inp-collector" type="text" value="Gosline 412" />
+                  </div>
+                  <div>
+                    <label class="ff-label" for="inp-locality">Locality / Forest</label>
+                    <input class="ff-input" id="inp-locality" type="text" value="Ebo Forest, Cameroon" />
+                  </div>
+                </div>
+                <div style="margin-top:8px;">
+                  <label class="ff-label" for="inp-notes">Field Notes (bark, latex, flower colour, duplicates)</label>
+                  <input class="ff-input" id="inp-notes" type="text" placeholder="e.g. Understorey treelet 4 m, black bark, pressed in newspaper" />
+                </div>
+                <div class="ff-checkbox-row">
+                  <label><input type="checkbox" id="chk-flag-new" /> 🌟 Flag Possible New</label>
+                  <label><input type="checkbox" id="chk-silica" /> 🧪 Silica Leaf Collected</label>
+                </div>
+                <div class="action-bar">
+                  <button class="btn-primary" id="btn-save-log">💾 Save to Offline Logbook</button>
+                  <button class="btn-secondary" id="btn-retake">📷 New Photo</button>
+                </div>
+              </div>
+
+              <!-- Quick Scenario Switcher inside Result View for Mobile Users -->
+              <div class="quick-scenarios">
+                <div class="qs-label">Compare All 4 Alert Tiers</div>
+                <div class="qs-grid" id="res-scenario-chips"></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB 2: FIELD LOGBOOK -->
+          <section class="tab-panel" id="tab-logbook">
+            <div class="log-stats" id="log-stats"></div>
+            <div class="filter-pills">
+              <button class="fpill active" data-filter="all">All Captures</button>
+              <button class="fpill new-only" data-filter="new">🌟 Possible New Only</button>
+              <button class="fpill" data-filter="silica">🧪 Silica Collected</button>
+            </div>
+            <div id="logbook-list"></div>
+            <div class="export-row">
+              <button class="btn-primary" id="btn-export-csv">⬇ Export CSV (BRAHMS)</button>
+              <button class="btn-secondary" id="btn-export-geojson">🗺 Export GeoJSON</button>
+            </div>
+          </section>
+
+          <!-- TAB 3: OFFLINE MODEL PACKS -->
+          <section class="tab-panel" id="tab-packs">
+            <div class="storage-card">
+              <div style="display:flex; justify-content:space-between; font-size:12px; font-weight:800;">
+                <span>Pixel 8 Offline Model Storage</span>
+                <span id="storage-used-txt">230.5 MB / 128 GB</span>
+              </div>
+              <div class="storage-bar"><div class="storage-fill" id="storage-fill" style="width:14%;"></div></div>
+              <div style="font-size:11px; color:var(--ink-soft);">
+                All active packs include <strong>4-bit INT4-W4 ViT-L</strong> weights (<code>0.00 pt</code> loss) + compact FP16 <strong>RMD Novelty Centroids</strong>. Works 100% offline.
+              </div>
+            </div>
+
+            <div id="packs-list"></div>
+
+            <div class="rank-card">
+              <div class="rank-header">
+                <span class="rank-title">⚙ Novelty Alert Thresholds</span>
+                <span class="rank-tag reliable">Validated AUROC 0.965</span>
+              </div>
+              <div style="font-size:11.5px; color:var(--ink-soft); line-height:1.55;">
+                <div>• <strong>Tier 1 (🌟 Possible New):</strong> Genus ≥ 70% AND (RMD ≥ 95th pct OR [Species &lt; 50% &amp; RMD ≥ 88th pct])</div>
+                <div>• <strong>Tier 2 (🟡 Uncertain):</strong> Genus ≥ 55% AND (Species &lt; 60% OR RMD 90–95th pct)</div>
+                <div>• <strong>Tier 3 (🔶 OOD):</strong> Genus &lt; 50% OR Family &lt; 60%</div>
+                <div>• <strong>Calibration:</strong> <code>T = 0.685</code>, rare-species <code>τ = -0.50</code></div>
+              </div>
+            </div>
+          </section>
+
+        </div>
+
+        <!-- Toast -->
+        <div class="toast" id="toast"></div>
+
+        <!-- Bottom Navigation -->
+        <nav class="bottom-nav">
+          <button class="nav-btn active" data-tab="identify">
+            <span class="ico">📷</span>
+            <span>Identify</span>
+          </button>
+          <button class="nav-btn" data-tab="logbook">
+            <span class="ico">📓</span>
+            <span>Logbook</span>
+            <span class="nav-badge" id="new-count-badge">1</span>
+          </button>
+          <button class="nav-btn" data-tab="packs">
+            <span class="ico">📦</span>
+            <span>Model Packs</span>
+          </button>
+        </nav>
+
+      </div>
+    </div>
+  </main>
+
+<script>
+// Stylized crisp botanical SVG specimen generator (no external network dependencies!)
+function makeSpecimenSVG(kind) {
+  if (kind === "onanae") {
+    return `<svg viewBox="0 0 320 260" xmlns="http://www.w3.org/2000/svg" style="width:100%;height:100%;display:block;">
+      <rect width="320" height="260" fill="#dcd3be"/>
+      <!-- Newspaper print columns -->
+      <g opacity="0.28" fill="#3a362e" font-family="Georgia,serif" font-size="7">
+        <rect x="14" y="14" width="136" height="9" fill="#2c2822"/>
+        <text x="16" y="34">CAMEROUN TRIBUNE · EDITION SPECIALE</text>
+        <text x="16" y="46">Les forets tropicales du littoral conservent</text>
+        <text x="16" y="56">une biodiversite exceptionnelle selon les</text>
+        <text x="16" y="66">botanistes de terrain qui collectent des</text>
+        <text x="16" y="76">echantillons dans le massif d Ebo ce mois.</text>
+        <text x="16" y="92">ECONOMIE ET DEVELOPPEMENT LOCAL</text>
+        <text x="16" y="104">Les routes forestieres restent difficiles</text>
+        <text x="16" y="114">pendant la saison des pluies au sud-ouest.</text>
+        <text x="172" y="34">ACTUALITES REGIONALES · DOUALA</text>
+        <text x="172" y="46">Un nouveau programme de conservation</text>
+        <text x="172" y="56">des especes endemiques a ete lance avec</text>
+        <text x="172" y="66">les herbiers nationaux et partenaires.</text>
+        <text x="172" y="184">METEO: Pluies eparses, 26 C, humidite 91%</text>
+        <text x="16" y="218">CHRONIQUE SCIENTIFIQUE · YAOUNDE</text>
+        <text x="16" y="230">Inventaire botanique de la reserve forestiere</text>
+        <line x1="160" y1="14" x2="160" y2="246" stroke="#3a362e" stroke-width="0.8"/>
+      </g>
+      <!-- Pressed Diospyros branch + coriaceous dark leaves + calyx -->
+      <path d="M155 245 C154 195, 162 145, 158 32" stroke="#3c2a1d" stroke-width="4.5" fill="none" stroke-linecap="round"/>
+      <!-- Leaves -->
+      <g stroke="#1c2a19" stroke-width="1.2">
+        <path d="M156 188 C115 182, 82 158, 72 132 C108 134, 140 156, 156 188 Z" fill="#3a4c32"/>
+        <path d="M158 164 C198 156, 232 132, 246 105 C208 110, 174 132, 158 164 Z" fill="#46583b"/>
+        <path d="M157 124 C112 115, 76 90, 66 62 C105 68, 138 92, 157 124 Z" fill="#2e3f28"/>
+        <path d="M159 95 C195 85, 224 62, 236 38 C200 44, 174 66, 159 95 Z" fill="#415336"/>
+        <path d="M158 56 C138 35, 138 18, 158 10 C176 22, 174 40, 158 56 Z" fill="#4d6040"/>
+      </g>
+      <!-- Distinctive ribbed Diospyros calyx / fruit -->
+      <circle cx="176" cy="144" r="11" fill="#5c4128" stroke="#2c1d11" stroke-width="1.4"/>
+      <path d="M167 148 Q176 160 185 148" fill="#3b4929" stroke="#1f2814" stroke-width="1"/>
+      <!-- Tape strips -->
+      <rect x="142" y="206" width="28" height="7" transform="rotate(-8 156 210)" fill="#f4efe1" opacity="0.88"/>
+      <rect x="144" y="106" width="26" height="6" transform="rotate(6 157 109)" fill="#f4efe1" opacity="0.85"/>
+    </svg>`;
+  }
+  if (kind === "piscatoria") {
+    return `<svg viewBox="0 0 320 260" xmlns="http://www.w3.org/2000/svg" style="width:100%;height:100%;display:block;">
+      <rect width="320" height="260" fill="#e5decb"/>
+      <g opacity="0.22" fill="#3a362e" font-family="Georgia,serif" font-size="7">
+        <text x="16" y="30">LE MESSAGER · EDITION QUOTIDIENNE</text>
+        <text x="16" y="44">Expedition botanique dans la reserve du Dja</text>
+        <text x="16" y="56">Collecte d echantillons frais sur papier</text>
+        <text x="176" y="198">PORT DE KRIBI · BULLETIN</text>
+        <text x="176" y="210">Temperatures stables en foret dense</text>
+      </g>
+      <path d="M150 245 Q160 140 165 28" stroke="#473322" stroke-width="4" fill="none"/>
+      <g stroke="#24331d" stroke-width="1.1">
+        <ellipse cx="114" cy="175" rx="44" ry="18" transform="rotate(-24 114 175)" fill="#596b3f"/>
+        <ellipse cx="204" cy="150" rx="45" ry="18" transform="rotate(20 204 150)" fill="#4d5f36"/>
+        <ellipse cx="118" cy="112" rx="42" ry="17" transform="rotate(-26 118 112)" fill="#627347"/>
+        <ellipse cx="202" cy="88" rx="42" ry="16" transform="rotate(24 202 88)" fill="#52643a"/>
+      </g>
+      <rect x="214" y="206" width="90" height="38" fill="#fbf9f2" stroke="#b9b29f"/>
+      <text x="220" y="220" font-size="7.5" fill="#2c2a24" font-family="monospace">DJA RESERVE</text>
+      <text x="220" y="232" font-size="7" fill="#4f4b40" font-family="monospace">Gosline 409</text>
+    </svg>`;
+  }
+  if (kind === "psychotria") {
+    return `<svg viewBox="0 0 320 260" xmlns="http://www.w3.org/2000/svg" style="width:100%;height:100%;display:block;">
+      <rect width="320" height="260" fill="#efe9d8"/>
+      <path d="M160 246 L160 72" stroke="#4a3925" stroke-width="4" fill="none"/>
+      <!-- Opposite Rubiaceae leaves + interpetiolar stipules -->
+      <g stroke="#29351e" stroke-width="1.2">
+        <path d="M158 175 C115 168, 72 150, 58 128 C98 124, 134 142, 158 175 Z" fill="#635334"/>
+        <path d="M162 175 C205 168, 248 150, 262 128 C222 124, 186 142, 162 175 Z" fill="#5b4c2e"/>
+        <path d="M158 118 C118 110, 82 90, 72 68 C108 68, 138 86, 158 118 Z" fill="#6d5d3b"/>
+        <path d="M162 118 C202 110, 238 90, 248 68 C212 68, 182 86, 162 118 Z" fill="#605032"/>
+      </g>
+      <!-- Terminal paniculate inflorescence -->
+      <g stroke="#523f27" stroke-width="1.6" fill="#a86432">
+        <line x1="160" y1="74" x2="132" y2="42"/><circle cx="129" cy="39" r="5"/>
+        <line x1="160" y1="74" x2="160" y2="30"/><circle cx="160" cy="27" r="5.5"/>
+        <line x1="160" y1="74" x2="188" y2="42"/><circle cx="191" cy="39" r="5"/>
+        <line x1="146" y1="58" x2="122" y2="54"/><circle cx="119" cy="54" r="4"/>
+        <line x1="174" y1="58" x2="198" y2="54"/><circle cx="201" cy="54" r="4"/>
+      </g>
+    </svg>`;
+  }
+  return `<svg viewBox="0 0 320 260" xmlns="http://www.w3.org/2000/svg" style="width:100%;height:100%;display:block;">
+    <rect width="320" height="260" fill="#e7e1d1"/>
+    <!-- Uvaria / Annonaceae distichous leaves + stellate-pubescent flower -->
+    <path d="M72 232 C125 182, 180 120, 238 40" stroke="#4f3522" stroke-width="4.5" fill="none"/>
+    <g stroke="#2a2117" stroke-width="1.2">
+      <ellipse cx="115" cy="144" rx="46" ry="20" transform="rotate(-48 115 144)" fill="#78633e"/>
+      <ellipse cx="185" cy="176" rx="48" ry="21" transform="rotate(14 185 176)" fill="#6d5936"/>
+      <ellipse cx="164" cy="84" rx="44" ry="18" transform="rotate(-52 164 84)" fill="#806b45"/>
+      <ellipse cx="228" cy="116" rx="42" ry="18" transform="rotate(16 228 116)" fill="#725d39"/>
+    </g>
+    <!-- 6-petaled Annonaceae flower -->
+    <g transform="translate(214,68)" fill="#c9974c" stroke="#5b3e18" stroke-width="1.2">
+      <ellipse cx="0" cy="-14" rx="7" ry="13"/>
+      <ellipse cx="12" cy="-7" rx="7" ry="13" transform="rotate(60 12 -7)"/>
+      <ellipse cx="12" cy="7" rx="7" ry="13" transform="rotate(120 12 7)"/>
+      <ellipse cx="0" cy="14" rx="7" ry="13"/>
+      <ellipse cx="-12" cy="7" rx="7" ry="13" transform="rotate(-120 -12 7)"/>
+      <ellipse cx="-12" cy="-7" rx="7" ry="13" transform="rotate(-60 -12 -7)"/>
+      <circle cx="0" cy="0" r="6" fill="#6b4218"/>
+    </g>
+  </svg>`;
+}
+
+const SCENARIOS = [
+  {
+    id: "onanae",
+    shortName: "🌟 Possible New",
+    sidebarTitle: "Possible New Species (Diospyros)",
+    sidebarSub: "Unseen D. onanae on newspaper · RMD 97.4th pct",
+    pillClass: "pill-t1",
+    pillLabel: "TIER 1",
+    tier: 1,
+    tierKicker: "🌟 POSSIBLE NEW SPECIES ALERT",
+    headline: "Possible New Species in Diospyros",
+    desc: "Genus confidence is very high (98%), yet this specimen sits far outside all 147 trained Diospyros species in embedding space (97.4th percentile RMD). Collect extra duplicates & silica leaf!",
+    rmdPct: 97.4,
+    rmdLabel: "97.4th pct · Extreme Outlier",
+    reasons: ["Genus: Diospyros 98% ✓", "Top Species: 38% ↓", "RMD Novelty: 97.4% ↑"],
+    substrate: "Fresh pressed on newspaper",
+    inferenceMs: "4.6 s (Tensor G3 · INT4)",
+    gps: "4.358°N, 10.417°E · 780m",
+    collector: "Gosline 412",
+    locality: "Ebo Forest, Cameroon",
+    notes: "Understorey treelet 4 m, dark ribbed calyx, pressed on Cameroun Tribune",
+    excludedGenus: "Diospyros",
+    excludedList: [
+      "Diospyros korupensis (2 sheets)",
+      "Diospyros kupensis (3 sheets)",
+      "Diospyros longicheila (1 sheet)",
+      "Diospyros mimfiensis (2 sheets)",
+      "Diospyros onanae (0 sheets — newly described)",
+      "Diospyros soyauxii (3 sheets)",
+      "Diospyros wagemansii (2 sheets)"
+    ],
+    families: [
+      { name: "Ebenaceae", pct: 99.4 },
+      { name: "Sapotaceae", pct: 0.4 },
+      { name: "Rubiaceae", pct: 0.1 }
+    ],
+    genera: [
+      { name: "Diospyros", pct: 98.2 },
+      { name: "Euclea", pct: 1.1 },
+      { name: "Synsepalum", pct: 0.3 },
+      { name: "Drypetes", pct: 0.2 },
+      { name: "Englerophytum", pct: 0.1 }
+    ],
+    species: [
+      { name: "Diospyros dendo", pct: 38.4 },
+      { name: "Diospyros sanza-minika", pct: 21.6 },
+      { name: "Diospyros iturensis", pct: 14.2 },
+      { name: "Diospyros zenkeri", pct: 8.7 },
+      { name: "Diospyros gabunensis", pct: 5.3 }
+    ],
+    defaultFlagNew: true,
+    defaultSilica: true
+  },
+  {
+    id: "piscatoria",
+    shortName: "✅ Recognised",
+    sidebarTitle: "Recognised Taxon (on Newspaper)",
+    sidebarSub: "Diospyros piscatoria · Confident match (RMD 28%)",
+    pillClass: "pill-t4",
+    pillLabel: "TIER 4",
+    tier: 4,
+    tierKicker: "✅ RECOGNISED TAXON",
+    headline: "Diospyros piscatoria",
+    desc: "High agreement across Family, Genus, and Species heads with low embedding novelty (28th percentile RMD). Consistent with known Cameroon collections.",
+    rmdPct: 28.0,
+    rmdLabel: "28th pct · Typical Morphology",
+    reasons: ["Species: 96% ✓", "Genus: 99% ✓", "RMD: 28th pct ✓", "Newsprint-Tolerant ✓"],
+    substrate: "Fresh pressed on newspaper",
+    inferenceMs: "4.4 s (Tensor G3 · INT4)",
+    gps: "3.142°N, 12.881°E · 640m",
+    collector: "Gosline 409",
+    locality: "Dja Faunal Reserve, Cameroon",
+    notes: "Riverine tree 10 m, pressed fresh on Le Messager",
+    excludedGenus: null,
+    excludedList: [],
+    families: [
+      { name: "Ebenaceae", pct: 99.8 },
+      { name: "Sapotaceae", pct: 0.1 },
+      { name: "Lecythidaceae", pct: 0.05 }
+    ],
+    genera: [
+      { name: "Diospyros", pct: 99.5 },
+      { name: "Euclea", pct: 0.3 },
+      { name: "Chrysophyllum", pct: 0.1 },
+      { name: "Synsepalum", pct: 0.05 },
+      { name: "Mimusops", pct: 0.02 }
+    ],
+    species: [
+      { name: "Diospyros piscatoria", pct: 96.1 },
+      { name: "Diospyros hoyleana", pct: 1.8 },
+      { name: "Diospyros suaveolens", pct: 0.9 },
+      { name: "Diospyros bipindensis", pct: 0.5 },
+      { name: "Diospyros barteri", pct: 0.3 }
+    ],
+    defaultFlagNew: false,
+    defaultSilica: false
+  },
+  {
+    id: "psychotria",
+    shortName: "🟡 Uncertain Sp.",
+    sidebarTitle: "Novel / Uncertain Species (Psychotria)",
+    sidebarSub: "Genus 94%, Species 49% · Cryptic or omitted",
+    pillClass: "pill-t2",
+    pillLabel: "TIER 2",
+    tier: 2,
+    tierKicker: "🟡 NOVEL / UNCERTAIN SPECIES",
+    headline: "Genus Psychotria Confident — Species Uncertain",
+    desc: "Strongly placed in Psychotria (Rubiaceae), but species probability is split (49%) and RMD novelty is elevated (92.1st pct). Could be an omitted rare species or cryptic variant.",
+    rmdPct: 92.1,
+    rmdLabel: "92.1st pct · Borderline Novel",
+    reasons: ["Genus: Psychotria 94% ✓", "Top Species: 49% ↓", "RMD: 92.1% ↑"],
+    substrate: "Mounted sheet (field photo)",
+    inferenceMs: "4.5 s (Tensor G3 · INT4)",
+    gps: "0.618°N, 10.412°E · 520m",
+    collector: "Gosline 397",
+    locality: "Monts de Cristal, Gabon",
+    notes: "Shrub 1.5 m in cloud-forest ravine, rusty stipules",
+    excludedGenus: "Psychotria",
+    excludedList: [
+      "Psychotria cristalensis (2 sheets)",
+      "Psychotria ebensis (1 sheet)",
+      "Psychotria gabonica (3 sheets)",
+      "Psychotria kivuensis (2 sheets)",
+      "Psychotria monticola (3 sheets)"
+    ],
+    families: [
+      { name: "Rubiaceae", pct: 99.1 },
+      { name: "Loganiaceae", pct: 0.5 },
+      { name: "Apocynaceae", pct: 0.2 }
+    ],
+    genera: [
+      { name: "Psychotria", pct: 94.3 },
+      { name: "Chassalia", pct: 3.4 },
+      { name: "Pavetta", pct: 1.1 },
+      { name: "Ixora", pct: 0.6 },
+      { name: "Bertiera", pct: 0.3 }
+    ],
+    species: [
+      { name: "Psychotria peduncularis", pct: 49.2 },
+      { name: "Psychotria globiceps", pct: 23.8 },
+      { name: "Psychotria djumaensis", pct: 11.4 },
+      { name: "Psychotria avakubiensis", pct: 6.9 },
+      { name: "Psychotria vogeliana", pct: 3.5 }
+    ],
+    defaultFlagNew: true,
+    defaultSilica: true
+  },
+  {
+    id: "uvaria",
+    shortName: "🔶 Untrained Fam",
+    sidebarTitle: "Out-of-Distribution (Annonaceae)",
+    sidebarSub: "Family outside active 72-family pack · Genus 31%",
+    pillClass: "pill-t3",
+    pillLabel: "TIER 3",
+    tier: 3,
+    tierKicker: "🔶 OUT-OF-DISTRIBUTION TAXON",
+    headline: "Likely Outside Active Pack's 72 Families",
+    desc: "Both Family (42%) and Genus (31%) confidence are low. Active pack (MegaFlora 3-Divisions) covers Ericales, Gentianales, Sapindales, Orchidaceae & Ferns — Annonaceae will be covered by AfricaFlora Full.",
+    rmdPct: 98.6,
+    rmdLabel: "98.6th pct · Out-of-Distribution",
+    reasons: ["Family: 42% ↓", "Genus: 31% ↓", "RMD: 98.6% ↑"],
+    substrate: "Pressed specimen",
+    inferenceMs: "4.6 s (Tensor G3 · INT4)",
+    gps: "4.051°N, 9.218°E · 340m",
+    collector: "Gosline 415",
+    locality: "Mount Cameroon Foothills",
+    notes: "Woody liana with 6-petaled yellow flower, stellate hairs (prob. Uvaria)",
+    excludedGenus: null,
+    excludedList: [],
+    families: [
+      { name: "Sapotaceae", pct: 42.1 },
+      { name: "Ebenaceae", pct: 24.8 },
+      { name: "Sapindaceae", pct: 16.5 }
+    ],
+    genera: [
+      { name: "Diospyros", pct: 31.4 },
+      { name: "Synsepalum", pct: 18.2 },
+      { name: "Pancovia", pct: 12.6 },
+      { name: "Drypetes", pct: 9.8 },
+      { name: "Deinbollia", pct: 7.4 }
+    ],
+    species: [
+      { name: "Diospyros cinnabarina", pct: 19.2 },
+      { name: "Synsepalum stipulatum", pct: 12.5 },
+      { name: "Pancovia laurentii", pct: 9.1 },
+      { name: "Diospyros melocarpa", pct: 7.4 },
+      { name: "Deinbollia pycnophylla", pct: 5.8 }
+    ],
+    defaultFlagNew: false,
+    defaultSilica: false
+  }
+];
+
+const MODEL_PACKS = [
+  {
+    id: "megaflora_int4",
+    name: "MegaFlora 3-Divisions (INT4-W4)",
+    short: "MegaFlora · INT4",
+    status: "active",
+    sizeMb: 230.5,
+    desc: "Ericales, Gentianales, Sapindales + Orchidaceae + Ferns & Gymnosperms. Verified 0.00 pt loss vs FP32 + 4.2 MB RMD novelty pack.",
+    specs: ["7,086 spp", "831 genera", "72 families", "226 MB + 4.2 MB RMD", "Newsprint-ready"]
+  },
+  {
+    id: "africaflora_full",
+    name: "AfricaFlora Full Continental (INT4-W4)",
+    short: "AfricaFlora Full",
+    status: "upcoming",
+    sizeMb: 273.0,
+    desc: "All Tropical African vascular plant orders (incl. Fabales, Lamiales, Malpighiales, Annonaceae, Asterales). Drop-in pack update once cloud training finishes.",
+    specs: ["~38,000 spp", "~2,900 genera", "~260 families", "~255 MB + 18 MB RMD", "In Pipeline"]
+  },
+  {
+    id: "rubiaceae_int4",
+    name: "Rubiaceae Specialist (INT4-W4)",
+    short: "Rubiaceae · INT4",
+    status: "downloadable",
+    sizeMb: 225.8,
+    desc: "High-precision dedicated African Rubiaceae pack (Psychotria, Tricalysia, Pavetta, Rothmannia) with fine-grained intra-genus RMD centroids.",
+    specs: ["2,008 spp", "192 genera", "1 family", "224 MB + 1.8 MB RMD", "Optional"]
+  }
+];
+
+const DEFAULT_LOGS = [
+  {
+    id: "log-1",
+    ts: "2026-12-02 11:40",
+    collector: "Gosline 411",
+    locality: "Ebo Forest, Cameroon",
+    gps: "4.361°N, 10.420°E · 810m",
+    taxon: "Diospyros sp. nov.? (cf. D. dendo 36%)",
+    family: "Ebenaceae",
+    genus: "Diospyros (98%)",
+    tier: 1,
+    rmdPct: 98.1,
+    flagNew: true,
+    silica: true,
+    notes: "Possible new Diospyros; pressed 5 duplicates + silica gel"
+  },
+  {
+    id: "log-2",
+    ts: "2026-12-02 10:15",
+    collector: "Gosline 409",
+    locality: "Dja Faunal Reserve, Cameroon",
+    gps: "3.142°N, 12.881°E · 640m",
+    taxon: "Diospyros piscatoria (96%)",
+    family: "Ebenaceae",
+    genus: "Diospyros (99%)",
+    tier: 4,
+    rmdPct: 28.0,
+    flagNew: false,
+    silica: false,
+    notes: "Confident match on fresh newspaper press"
+  },
+  {
+    id: "log-3",
+    ts: "2026-12-01 16:08",
+    collector: "Gosline 397",
+    locality: "Monts de Cristal, Gabon",
+    gps: "0.618°N, 10.412°E · 520m",
+    taxon: "Psychotria sp. (cf. P. peduncularis 49%)",
+    family: "Rubiaceae",
+    genus: "Psychotria (94%)",
+    tier: 2,
+    rmdPct: 92.1,
+    flagNew: true,
+    silica: true,
+    notes: "Check omitted Monts de Cristal endemics"
+  }
+];
+
+// App State
+let currentScenario = SCENARIOS[0];
+let customPhotoUrl = null;
+let currentSubmode = "result"; // "camera" | "result"
+let currentLogFilter = "all";
+let activePackId = "megaflora_int4";
+let installedPacks = { megaflora_int4: true, rubiaceae_int4: false };
+let flashMode = "Auto";
+let logEntries = [];
+
+try {
+  const saved = localStorage.getItem("herbarium_field_log_v1");
+  logEntries = saved ? JSON.parse(saved) : DEFAULT_LOGS.slice();
+} catch (e) {
+  logEntries = DEFAULT_LOGS.slice();
+}
+
+function saveLogsToStorage() {
+  try { localStorage.setItem("herbarium_field_log_v1", JSON.stringify(logEntries)); } catch (e) {}
+}
+
+function showToast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(window._toastTimer);
+  window._toastTimer = setTimeout(() => el.classList.remove("show"), 2400);
+}
+
+function renderScenarioButtons() {
+  const sb = document.getElementById("sidebar-scenarios");
+  sb.innerHTML = SCENARIOS.map(sc => `
+    <button class="scenario-btn ${sc.id === currentScenario.id ? "active" : ""}" data-sc="${sc.id}">
+      <div class="sc-top">
+        <span>${sc.sidebarTitle}</span>
+        <span class="${sc.pillClass}">${sc.pillLabel}</span>
+      </div>
+      <div class="sc-sub">${sc.sidebarSub}</div>
+    </button>
+  `).join("");
+
+  const chipHtml = SCENARIOS.map(sc => `
+    <button class="qs-chip ${sc.id === currentScenario.id ? "active" : ""}" data-sc="${sc.id}">
+      ${sc.shortName}
+    </button>
+  `).join("");
+  document.getElementById("vf-scenario-chips").innerHTML = chipHtml;
+  document.getElementById("res-scenario-chips").innerHTML = chipHtml;
+
+  document.querySelectorAll("[data-sc]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const id = btn.getAttribute("data-sc");
+      const found = SCENARIOS.find(s => s.id === id);
+      if (!found) return;
+      customPhotoUrl = null;
+      currentScenario = found;
+      renderScenarioButtons();
+      renderViewfinder();
+      renderResult();
+      switchTab("identify");
+      if (currentSubmode === "camera") {
+        showToast("Loaded " + found.sidebarTitle + " — tap 📷 to identify");
+      } else {
+        document.getElementById("app-body").scrollTop = 0;
+      }
+    });
+  });
+}
+
+function renderViewfinder() {
+  const stage = document.getElementById("vf-stage");
+  const mediaHtml = customPhotoUrl
+    ? `<img class="custom-photo" src="${customPhotoUrl}" alt="Uploaded specimen" />`
+    : makeSpecimenSVG(currentScenario.id);
+  stage.innerHTML = `
+    ${mediaHtml}
+    <div class="sheet-guide"></div>
+    <div class="vf-badge-tl">📰 ${currentScenario.substrate}</div>
+    <div class="vf-badge-br">640 px · INT4-W4</div>
+  `;
+}
+
+function renderResult() {
+  const sc = currentScenario;
+
+  // 1. Prominent Hero Novelty Card
+  const ctaHtml = sc.tier === 1
+    ? `<button class="hero-cta-btn ${sc.defaultFlagNew ? "flagged" : ""}" id="hero-flag-btn">
+         ${sc.defaultFlagNew ? "★ Flagged as Possible New Species · Collect Silica & Duplicates" : "★ Tap to Flag as Possible New Species"}
+       </button>`
+    : (sc.tier === 2
+      ? `<button class="hero-cta-btn" id="hero-flag-btn">★ Flag as Uncertain / Possible Cryptic Species</button>`
+      : "");
+
+  document.getElementById("novelty-hero-slot").innerHTML = `
+    <div class="novelty-hero tier-${sc.tier}">
+      <div class="nh-top-row">
+        <div>
+          <div class="nh-kicker">${sc.tierKicker}</div>
+          <div class="nh-headline">${sc.headline}</div>
+        </div>
+      </div>
+      <div class="nh-desc">${sc.desc}</div>
+      <div class="rmd-meter-box">
+        <div class="rmd-meter-head">
+          <span>RMD Embedding Novelty</span>
+          <span>${sc.rmdLabel}</span>
+        </div>
+        <div class="rmd-track">
+          <div class="rmd-marker" style="left:${Math.min(98, Math.max(3, sc.rmdPct))}%;"></div>
+        </div>
+        <div class="rmd-ticks">
+          <span>0% Typical</span>
+          <span>88% Watch</span>
+          <span>95% New Alert</span>
+        </div>
+      </div>
+      <div class="reason-chips">
+        ${sc.reasons.map(r => `<span class="reason-chip">${r}</span>`).join("")}
+      </div>
+      ${ctaHtml}
+    </div>
+  `;
+
+  const heroFlagBtn = document.getElementById("hero-flag-btn");
+  if (heroFlagBtn) {
+    heroFlagBtn.addEventListener("click", () => {
+      document.getElementById("chk-flag-new").checked = true;
+      document.getElementById("chk-silica").checked = true;
+      heroFlagBtn.classList.add("flagged");
+      heroFlagBtn.textContent = "★ Flagged as Possible New — Ready to Save Below";
+      showToast("🌟 Flagged as Possible New Species!");
+      document.getElementById("inp-collector").focus();
+    });
+  }
+
+  // 2. Specimen Strip
+  const thumbInner = customPhotoUrl
+    ? `<img src="${customPhotoUrl}" alt="Specimen" />`
+    : makeSpecimenSVG(sc.id);
+  document.getElementById("result-photo-strip").innerHTML = `
+    <div class="result-thumb">${thumbInner}</div>
+    <div class="result-meta">
+      <div class="rm-title">${customPhotoUrl ? "Custom Field Photo" : sc.locality}</div>
+      <div class="rm-sub">${sc.substrate} · ${sc.inferenceMs}</div>
+      <div class="meta-pill-row">
+        <span class="mini-pill green">Offline INT4 ✓</span>
+        <span class="mini-pill">T=0.685 · τ=-0.50</span>
+        <span class="mini-pill">GPS ${sc.gps.split("·")[0].trim()}</span>
+      </div>
+    </div>
+  `;
+
+  // 3. Genus-scoped Excluded Species Notice
+  const exSlot = document.getElementById("excluded-slot");
+  if (sc.excludedGenus && sc.excludedList.length > 0) {
+    exSlot.innerHTML = `
+      <div class="excluded-card">
+        <button class="excluded-toggle" id="btn-toggle-excluded">
+          <span>⚠ ${sc.excludedList.length} rare <em>${sc.excludedGenus}</em> species were omitted from training — verify before declaring new</span>
+          <span id="ex-arrow">▾</span>
+        </button>
+        <div class="excluded-list" id="excluded-list">
+          ${sc.excludedList.map(sp => `<div>• <em>${sp}</em></div>`).join("")}
+        </div>
+      </div>
+    `;
+    document.getElementById("btn-toggle-excluded").addEventListener("click", () => {
+      const list = document.getElementById("excluded-list");
+      const open = list.classList.toggle("open");
+      document.getElementById("ex-arrow").textContent = open ? "▴" : "▾";
+    });
+  } else {
+    exSlot.innerHTML = "";
+  }
+
+  // 4. Taxonomic Hierarchy Cards (Family -> Genus [highlighted] -> Species)
+  const renderRows = (items, isItalic, warnLow) => items.map((it, idx) => `
+    <div class="pred-row ${idx === 0 ? (warnLow && it.pct < 55 ? "is-warn" : "is-top") : ""}">
+      <div class="pred-top">
+        <span class="pred-name ${isItalic ? "italic" : ""} ${idx === 0 ? "top1" : ""}">${it.name}</span>
+        <span class="pred-pct">${it.pct.toFixed(1)}%</span>
+      </div>
+      <div class="pred-bar-bg"><div class="pred-bar-fill" style="width:${Math.max(2, it.pct)}%;"></div></div>
+    </div>
+  `).join("");
+
+  document.getElementById("ranks-slot").innerHTML = `
+    <div class="rank-card">
+      <div class="rank-header">
+        <span class="rank-title">Family</span>
+        <span class="rank-tag">Top 3 · 72 trained</span>
+      </div>
+      ${renderRows(sc.families, false, true)}
+    </div>
+    <div class="rank-card genus-highlight">
+      <div class="rank-header">
+        <span class="rank-title">Genus</span>
+        <span class="rank-tag reliable">★ Most Reliable Rank</span>
+      </div>
+      ${renderRows(sc.genera, true, true)}
+    </div>
+    <div class="rank-card">
+      <div class="rank-header">
+        <span class="rank-title">Species (Calibrated)</span>
+        <span class="rank-tag">Top 5 · τ = -0.50</span>
+      </div>
+      ${renderRows(sc.species, true, true)}
+    </div>
+  `;
+
+  // 5. Prefill Collector Form
+  document.getElementById("gps-badge").textContent = sc.gps;
+  document.getElementById("inp-collector").value = sc.collector;
+  document.getElementById("inp-locality").value = sc.locality;
+  document.getElementById("inp-notes").value = sc.notes;
+  document.getElementById("chk-flag-new").checked = sc.defaultFlagNew;
+  document.getElementById("chk-silica").checked = sc.defaultSilica;
+}
+
+function setSubmode(mode) {
+  currentSubmode = mode;
+  document.getElementById("view-camera").style.display = mode === "camera" ? "block" : "none";
+  document.getElementById("view-result").style.display = mode === "result" ? "block" : "none";
+  document.getElementById("btn-mode-camera").classList.toggle("active", mode === "camera");
+  document.getElementById("btn-mode-result").classList.toggle("active", mode === "result");
+}
+
+function runSimulatedInference() {
+  const ov = document.getElementById("infer-overlay");
+  const bar = document.getElementById("infer-bar");
+  const txt = document.getElementById("infer-step-text");
+  ov.classList.add("show");
+  bar.style.width = "15%";
+  txt.textContent = "Preprocessing 640×640 image (EXIF + ImageNet norm)…";
+
+  setTimeout(() => {
+    bar.style.width = "62%";
+    txt.textContent = "Running ViT-L INT4-W4 (226 MB) on Tensor G3…";
+  }, 320);
+
+  setTimeout(() => {
+    bar.style.width = "92%";
+    txt.textContent = "Computing RMD novelty score vs 7,086 centroids (<2 ms)…";
+  }, 800);
+
+  setTimeout(() => {
+    bar.style.width = "100%";
+    ov.classList.remove("show");
+    renderResult();
+    setSubmode("result");
+    document.getElementById("app-body").scrollTop = 0;
+    if (currentScenario.tier === 1) {
+      showToast("🌟 POSSIBLE NEW SPECIES ALERT — RMD " + currentScenario.rmdPct + "th pct!");
+    } else {
+      showToast("Identification complete (offline)");
+    }
+  }, 1150);
+}
+
+function renderLogbook() {
+  const newCount = logEntries.filter(x => x.flagNew).length;
+  const silicaCount = logEntries.filter(x => x.silica).length;
+  document.getElementById("new-count-badge").textContent = String(newCount);
+
+  document.getElementById("log-stats").innerHTML = `
+    <div class="log-stat"><div class="n">${logEntries.length}</div><div class="l">Saved Offline</div></div>
+    <div class="log-stat new-accent"><div class="n">${newCount}</div><div class="l">🌟 Possible New</div></div>
+    <div class="log-stat"><div class="n">${silicaCount}</div><div class="l">🧪 Silica Tagged</div></div>
+  `;
+
+  let filtered = logEntries;
+  if (currentLogFilter === "new") filtered = logEntries.filter(x => x.flagNew);
+  if (currentLogFilter === "silica") filtered = logEntries.filter(x => x.silica);
+
+  const listEl = document.getElementById("logbook-list");
+  if (filtered.length === 0) {
+    listEl.innerHTML = `<div class="rank-card" style="text-align:center;color:var(--ink-soft);font-size:12px;">No specimens match this filter yet.</div>`;
+    return;
+  }
+
+  listEl.innerHTML = filtered.map(item => `
+    <div class="log-card ${item.flagNew ? "is-new" : ""}">
+      <div class="log-card-top">
+        <div>
+          <div class="log-taxon">${item.taxon}</div>
+          <div class="log-meta">
+            <strong>${item.collector}</strong> · ${item.locality}<br/>
+            ${item.family} · ${item.genus} · RMD ${item.rmdPct.toFixed(1)}th pct<br/>
+            📍 ${item.gps} · ${item.ts}
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end;">
+          ${item.flagNew ? `<span class="pill-t1">🌟 POSSIBLE NEW</span>` : `<span class="pill-t4">✓ SAVED</span>`}
+          ${item.silica ? `<span class="mini-pill green">🧪 Silica</span>` : ""}
+        </div>
+      </div>
+      ${item.notes ? `<div class="log-note">📝 ${item.notes}</div>` : ""}
+    </div>
+  `).join("");
+}
+
+function renderPacks() {
+  const installedMb = MODEL_PACKS
+    .filter(p => installedPacks[p.id])
+    .reduce((acc, p) => acc + p.sizeMb, 0);
+  document.getElementById("storage-used-txt").textContent = `${installedMb.toFixed(1)} MB / 128 GB`;
+  document.getElementById("storage-fill").style.width = `${Math.min(100, (installedMb / 1000) * 100)}%`;
+
+  const activeObj = MODEL_PACKS.find(p => p.id === activePackId) || MODEL_PACKS[0];
+  document.getElementById("header-pack-label").textContent = activeObj.short;
+
+  document.getElementById("packs-list").innerHTML = MODEL_PACKS.map(p => {
+    const isActive = p.id === activePackId;
+    const isInstalled = !!installedPacks[p.id];
+    let actionBtn = "";
+    if (p.status === "upcoming") {
+      actionBtn = `<button class="btn-secondary" disabled style="opacity:0.65;padding:6px 10px;font-size:11px;">Training Soon</button>`;
+    } else if (isActive) {
+      actionBtn = `<span class="pill-t4" style="padding:5px 10px;">● ACTIVE</span>`;
+    } else if (isInstalled) {
+      actionBtn = `<button class="btn-primary" data-activate="${p.id}" style="flex:0;padding:6px 12px;font-size:11px;">Use Pack</button>`;
+    } else {
+      actionBtn = `<button class="btn-secondary" data-download="${p.id}" style="padding:6px 10px;font-size:11px;">⬇ Download (${p.sizeMb} MB)</button>`;
+    }
+
+    return `
+      <div class="pack-card ${isActive ? "active-pack" : ""}">
+        <div class="pack-top">
+          <div class="pack-name">${p.name}</div>
+          ${actionBtn}
+        </div>
+        <div class="pack-desc">${p.desc}</div>
+        <div class="pack-specs">
+          ${p.specs.map(s => `<span class="mini-pill">${s}</span>`).join("")}
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  document.querySelectorAll("[data-activate]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      activePackId = btn.getAttribute("data-activate");
+      renderPacks();
+      showToast("Switched active offline pack");
+    });
+  });
+  document.querySelectorAll("[data-download]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const id = btn.getAttribute("data-download");
+      installedPacks[id] = true;
+      activePackId = id;
+      renderPacks();
+      showToast("Downloaded & activated offline pack (simulated)");
+    });
+  });
+}
+
+function switchTab(tabName) {
+  document.querySelectorAll(".tab-panel").forEach(p => p.classList.remove("active"));
+  document.getElementById("tab-" + tabName).classList.add("active");
+  document.querySelectorAll(".nav-btn").forEach(b => {
+    b.classList.toggle("active", b.getAttribute("data-tab") === tabName);
+  });
+  document.getElementById("app-body").scrollTop = 0;
+}
+
+function downloadFile(filename, mime, content) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+// Event Listeners
+document.querySelectorAll(".nav-btn").forEach(btn => {
+  btn.addEventListener("click", () => switchTab(btn.getAttribute("data-tab")));
+});
+
+document.getElementById("header-pack-pill").addEventListener("click", () => switchTab("packs"));
+document.getElementById("btn-mode-camera").addEventListener("click", () => setSubmode("camera"));
+document.getElementById("btn-mode-result").addEventListener("click", () => setSubmode("result"));
+document.getElementById("shutter-btn").addEventListener("click", runSimulatedInference);
+document.getElementById("btn-retake").addEventListener("click", () => {
+  setSubmode("camera");
+  document.getElementById("app-body").scrollTop = 0;
+});
+
+document.getElementById("flash-btn").addEventListener("click", () => {
+  flashMode = flashMode === "Auto" ? "On" : (flashMode === "On" ? "Off" : "Auto");
+  document.getElementById("flash-btn").textContent = "⚡ " + flashMode;
+});
+
+document.getElementById("photo-upload").addEventListener("change", (ev) => {
+  const file = ev.target.files && ev.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    customPhotoUrl = e.target.result;
+    renderViewfinder();
+    runSimulatedInference();
+  };
+  reader.readAsDataURL(file);
+});
+
+document.getElementById("btn-save-log").addEventListener("click", () => {
+  const sc = currentScenario;
+  const collector = document.getElementById("inp-collector").value.trim() || "Unnumbered";
+  const locality = document.getElementById("inp-locality").value.trim() || "Field site";
+  const notes = document.getElementById("inp-notes").value.trim();
+  const flagNew = document.getElementById("chk-flag-new").checked;
+  const silica = document.getElementById("chk-silica").checked;
+
+  const topSp = sc.species[0];
+  const topGen = sc.genera[0];
+  const topFam = sc.families[0];
+  const taxonLabel = flagNew
+    ? `${topGen.name} sp. nov.? (cf. ${topSp.name} ${Math.round(topSp.pct)}%)`
+    : `${topSp.name} (${Math.round(topSp.pct)}%)`;
+
+  const now = new Date();
+  const ts = now.toISOString().slice(0, 16).replace("T", " ");
+
+  logEntries.unshift({
+    id: "log-" + Date.now(),
+    ts,
+    collector,
+    locality,
+    gps: sc.gps,
+    taxon: taxonLabel,
+    family: topFam.name,
+    genus: `${topGen.name} (${Math.round(topGen.pct)}%)`,
+    tier: sc.tier,
+    rmdPct: sc.rmdPct,
+    flagNew,
+    silica,
+    notes
+  });
+  saveLogsToStorage();
+  renderLogbook();
+  showToast(flagNew ? "🌟 Saved & Flagged Possible New to Logbook!" : "💾 Saved specimen to offline logbook");
+});
+
+document.querySelectorAll(".fpill").forEach(btn => {
+  btn.addEventListener("click", () => {
+    currentLogFilter = btn.getAttribute("data-filter");
+    document.querySelectorAll(".fpill").forEach(b => b.classList.toggle("active", b === btn));
+    renderLogbook();
+  });
+});
+
+document.getElementById("btn-export-csv").addEventListener("click", () => {
+  const cols = ["timestamp","collector_number","locality","gps","family","genus","determination","novelty_tier","rmd_percentile","flag_possible_new","silica_collected","notes"];
+  const esc = v => `"${String(v == null ? "" : v).replace(/"/g, '""')}"`;
+  const rows = [cols.join(",")].concat(logEntries.map(r => [
+    r.ts, r.collector, r.locality, r.gps, r.family, r.genus, r.taxon, r.tier, r.rmdPct, r.flagNew, r.silica, r.notes
+  ].map(esc).join(",")));
+  downloadFile("herbarium_field_logbook.csv", "text/csv;charset=utf-8", rows.join("\n"));
+  showToast("⬇ Exported BRAHMS-ready CSV (" + logEntries.length + " rows)");
+});
+
+document.getElementById("btn-export-geojson").addEventListener("click", () => {
+  const features = logEntries.map(r => {
+    const m = String(r.gps).match(/([\d.]+)°([NS]),\s*([\d.]+)°([EW])/);
+    const lat = m ? parseFloat(m[1]) * (m[2] === "S" ? -1 : 1) : 4.0;
+    const lon = m ? parseFloat(m[3]) * (m[4] === "W" ? -1 : 1) : 10.0;
+    return {
+      type: "Feature",
+      geometry: { type: "Point", coordinates: [lon, lat] },
+      properties: {
+        collector: r.collector,
+        locality: r.locality,
+        taxon: r.taxon,
+        family: r.family,
+        genus: r.genus,
+        rmd_percentile: r.rmdPct,
+        flag_possible_new: r.flagNew,
+        silica_collected: r.silica,
+        notes: r.notes,
+        timestamp: r.ts
+      }
+    };
+  });
+  downloadFile("herbarium_field_logbook.geojson", "application/geo+json", JSON.stringify({ type: "FeatureCollection", features }, null, 2));
+  showToast("🗺 Exported GeoJSON (" + features.length + " points)");
+});
+
+document.getElementById("toggle-fullscreen-btn").addEventListener("click", () => {
+  const on = document.body.classList.toggle("fullscreen-mobile");
+  document.getElementById("toggle-fullscreen-btn").textContent = on
+    ? "🖥 Back to Pixel 8 Frame"
+    : "📱 Switch to Full-Screen Phone View";
+});
+
+// Init
+renderScenarioButtons();
+renderViewfinder();
+renderResult();
+renderLogbook();
+renderPacks();
+</script>
+</body>
+</html>
