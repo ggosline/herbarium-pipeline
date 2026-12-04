@@ -17,11 +17,13 @@ that the training script used.
 
 from __future__ import annotations
 
+import base64
 import html as _html
 import io
 import json
 import math
 import os
+import re
 import struct
 import time
 import urllib.request
@@ -849,36 +851,97 @@ def identify(image: Image.Image, model_choice: str,
     return preds, genus_panel, blank, gr.update(value=verdict_html, visible=True), notice
 
 
+def _resolve_specimen_urls(u: str) -> list[str]:
+    """Expand GBIF occurrence pages & upgrade small GBIF cache thumbnails to crisp 1200 px."""
+    # 1) GBIF occurrence webpage URL -> query public GBIF API for StillImage media URLs
+    m_occ = re.match(r"^https?://(?:www\.)?gbif\.org/(?:[a-z]{2}/)?occurrence/(\d+)", u, re.I)
+    if m_occ:
+        occ_id = m_occ.group(1)
+        try:
+            api_req = urllib.request.Request(
+                f"https://api.gbif.org/v1/occurrence/{occ_id}",
+                headers={"User-Agent": "Mozilla/5.0 HerbariumID/1.0", "Accept": "application/json"},
+            )
+            with urllib.request.urlopen(api_req, timeout=15) as resp:
+                rec = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            urls = [
+                m["identifier"]
+                for m in (rec.get("media") or [])
+                if m.get("identifier") and (m.get("type", "").lower() in ("stillimage", "") or "image" in (m.get("format") or "").lower())
+            ]
+            if urls:
+                return urls
+        except Exception as e:
+            print(f"[gbif-resolve] occurrence {occ_id} failed: {e}")
+
+    # 2) GBIF image cache small thumbnail (e.g. /x260/ or /fit-in/500x/) -> try 1200 px first!
+    if "api.gbif.org/v1/image/cache/" in u:
+        upgraded = re.sub(r"/(?:fit-in/\d*x\d*|x\d+|\d+x\d*)/", "/fit-in/1200x/", u, count=1)
+        if upgraded != u:
+            return [upgraded, u]
+    return [u]
+
+
 def identify_url(url: str, model_choice: str,
                  lat: float | None, lon: float | None):
-    """Fetch a herbarium image URL server-side (no browser CORS!) and run identify()."""
+    """Fetch a herbarium image URL (or data:image base64 payload) server-side and run identify()."""
     blank = gr.update(visible=False)
     u = (url or "").strip()
     if not u:
         return gr.update(), {}, blank, blank, blank, ""
+
+    # Direct base64 image payload from cross-browser drag-and-drop / Ctrl+V paste
+    if u.startswith("data:image/"):
+        try:
+            header, b64_data = u.split(",", 1)
+            raw = base64.b64decode(b64_data)
+            image = Image.open(io.BytesIO(raw))
+            image.load()
+        except Exception as e:
+            err_html = _render_novelty_html(
+                3, "Could Not Decode Dropped Image",
+                f"Failed to read dropped/pasted image data: {e}.",
+                [], None, "", None
+            )
+            return gr.update(), {}, blank, blank, gr.update(value=err_html, visible=True), ""
+        sp, ge, fa, nov, notice = identify(image, model_choice, lat, lon)
+        preview = ImageOps.exif_transpose(image).convert("RGB")
+        preview.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
+        return preview, sp, ge, fa, nov, notice
+
     if not (u.startswith("http://") or u.startswith("https://")):
         err_html = _render_novelty_html(
             3, "Invalid Image URL",
-            "Please paste a direct http(s) image link (e.g. from GBIF, JACQ, Kew, or Meise).",
+            "Please paste or drop an image, or a direct http(s) link from GBIF, JACQ, Kew, or Meise.",
             [], None, "", None
         )
         return gr.update(), {}, blank, blank, gr.update(value=err_html, visible=True), ""
-    try:
-        req = urllib.request.Request(
-            u,
-            headers={
-                "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) HerbariumID/1.0",
-                "Accept": "image/*,*/*;q=0.8",
-            },
-        )
-        with urllib.request.urlopen(req, timeout=25) as resp:
-            data = resp.read(40 * 1024 * 1024)  # 40 MB safety cap
-        image = Image.open(io.BytesIO(data))
-        image.load()
-    except Exception as e:
+
+    candidates = _resolve_specimen_urls(u)
+    image = None
+    last_err = None
+    for cand in candidates:
+        try:
+            req = urllib.request.Request(
+                cand,
+                headers={
+                    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) HerbariumID/1.0",
+                    "Accept": "image/*,*/*;q=0.8",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                data = resp.read(40 * 1024 * 1024)  # 40 MB safety cap
+            im = Image.open(io.BytesIO(data))
+            im.load()
+            image = im
+            break
+        except Exception as e:
+            last_err = e
+
+    if image is None:
         err_html = _render_novelty_html(
             3, "Could Not Fetch Image URL",
-            f"Failed to download {u}: {e}. Try right-clicking the image -> Copy image, or save & drag the file.",
+            f"Failed to download {u}: {last_err}. Try right-clicking the image -> Copy image, then Ctrl+V here.",
             [], None, "", None
         )
         return gr.update(), {}, blank, blank, gr.update(value=err_html, visible=True), ""
@@ -931,6 +994,14 @@ def _filter_models(query: str, current: str):
 # 2) On desktop, let users drag an image straight from another browser tab (which
 #    browsers deliver as a URL, not a File) OR press Ctrl+V with an image URL or
 #    copied image anywhere on the page!
+_CUSTOM_CSS = """
+.herb-hidden { display: none !important; }
+body.herb-drop-active {
+  outline: 4px dashed #16a34a !important;
+  outline-offset: -8px;
+}
+"""
+
 _CAPTURE_JS = """
 () => {
   const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
@@ -942,67 +1013,183 @@ _CAPTURE_JS = """
     return;
   }
 
-  const triggerUrlFetch = (url) => {
-    const input = document.querySelector('#herb-url-in input, #herb-url-in textarea');
-    const btn = document.querySelector('#herb-url-btn');
+  const setGradioInputAndClick = (boxSelector, btnSelector, val) => {
+    const input = document.querySelector(boxSelector + ' input, ' + boxSelector + ' textarea');
+    const btn = document.querySelector(btnSelector);
     if (!input || !btn) return false;
     const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set
                 || Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set;
-    if (setter) setter.call(input, url); else input.value = url;
+    if (setter) setter.call(input, val); else input.value = val;
     input.dispatchEvent(new Event('input', { bubbles: true }));
     setTimeout(() => btn.click(), 60);
     return true;
   };
 
-  // Dragging an image from another browser tab onto the page -> extract URL & fetch server-side
+  const triggerUrlFetch = (url) => setGradioInputAndClick('#herb-url-in', '#herb-url-btn', url);
+  const triggerB64Fetch = (dataUrl) => setGradioInputAndClick('#herb-b64-in', '#herb-b64-btn', dataUrl);
+
+  const decodeHtml = (s) => {
+    const t = document.createElement('textarea');
+    t.innerHTML = s;
+    return t.value;
+  };
+
+  const extractImgUrlFromHtml = (html) => {
+    if (!html) return '';
+    // Prefer <img src="..."> over wrapping <a href="..."> (essential for GBIF cards/galleries!)
+    const mImg = html.match(/<img[^>]+\\bsrc=["']([^"']+)["']/i);
+    if (mImg) {
+      const u = decodeHtml(mImg[1]).trim();
+      if (/^https?:\\/\\//i.test(u) || /^data:image\\//i.test(u)) return u;
+    }
+    const mBg = html.match(/background-image\\s*:\\s*url\\(["']?([^"')]+)["']?\\)/i);
+    if (mBg) {
+      const u = decodeHtml(mBg[1]).trim();
+      if (/^https?:\\/\\//i.test(u)) return u;
+    }
+    return '';
+  };
+
+  const extractHttpUrl = (raw) => {
+    if (!raw) return '';
+    for (const line of raw.split(/\\r?\\n/)) {
+      const s = line.trim();
+      if (!s || s.startsWith('#')) continue;
+      if (/^https?:\\/\\//i.test(s)) return s;
+    }
+    return '';
+  };
+
+  const sendImageFile = (file) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const rawDataUrl = reader.result;
+      if (typeof rawDataUrl !== 'string') return;
+      // Downscale huge multi-MB bitmaps client-side to crisp <=1400 px JPEG so upload is instant
+      const img = new Image();
+      img.onload = () => {
+        const maxSide = 1400;
+        let w = img.naturalWidth || img.width;
+        let h = img.naturalHeight || img.height;
+        if (Math.max(w, h) > maxSide || rawDataUrl.length > 1500000) {
+          const scale = Math.min(1, maxSide / Math.max(w, h));
+          w = Math.max(1, Math.round(w * scale));
+          h = Math.max(1, Math.round(h * scale));
+          const c = document.createElement('canvas');
+          c.width = w;
+          c.height = h;
+          const ctx = c.getContext('2d');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          triggerB64Fetch(c.toDataURL('image/jpeg', 0.93));
+        } else {
+          triggerB64Fetch(rawDataUrl);
+        }
+      };
+      img.onerror = () => triggerB64Fetch(rawDataUrl);
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
+  };
+
+  // Capture-phase dragover so cross-browser drags (Chrome <-> Firefox, GBIF -> HF Space iframe)
+  // ALWAYS show a valid drop cursor even when an image is already loaded.
   window.addEventListener('dragover', (e) => {
-    if (e.dataTransfer && !e.dataTransfer.files?.length) e.preventDefault();
-  });
-  window.addEventListener('drop', (e) => {
-    const dt = e.dataTransfer;
-    if (!dt || (dt.files && dt.files.length > 0)) return; // let Gradio handle local files natively
-    let url = dt.getData('text/uri-list') || dt.getData('text/plain') || '';
-    if (!url) {
-      const html = dt.getData('text/html') || '';
-      const m = html.match(/<img[^>]+src=["']([^"']+)["']/i);
-      if (m) url = m[1];
-    }
-    url = url.split(/\\r?\\n/).find(line => /^https?:\\/\\//i.test(line.trim())) || '';
-    if (url) {
-      e.preventDefault();
-      e.stopPropagation();
-      triggerUrlFetch(url.trim());
-    }
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    document.body.classList.add('herb-drop-active');
   }, true);
 
-  // Global Ctrl+V paste: works for BOTH copied image URLs and copied image bitmaps!
-  window.addEventListener('paste', (e) => {
-    const cd = e.clipboardData;
-    if (!cd) return;
-    // 1) Copied bitmap image -> feed into Gradio's file input directly
-    for (const item of (cd.items || [])) {
-      if (item.type && item.type.startsWith('image/')) {
-        const file = item.getAsFile();
-        const fileInput = document.querySelector('#herb-img-in input[type=file]');
-        if (file && fileInput) {
-          e.preventDefault();
-          const dt = new DataTransfer();
-          dt.items.add(file);
-          fileInput.files = dt.files;
-          fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+  window.addEventListener('dragleave', (e) => {
+    if (!e.relatedTarget) document.body.classList.remove('herb-drop-active');
+  }, true);
+
+  window.addEventListener('drop', (e) => {
+    document.body.classList.remove('herb-drop-active');
+    const dt = e.dataTransfer;
+    if (!dt) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    // 1) Check text/html FIRST for <img src="..."> (GBIF wraps images in <a href="/occurrence/...">!)
+    const htmlUrl = extractImgUrlFromHtml(dt.getData('text/html') || '');
+    if (htmlUrl) {
+      if (htmlUrl.startsWith('data:image/')) triggerB64Fetch(htmlUrl);
+      else triggerUrlFetch(htmlUrl);
+      return;
+    }
+
+    // 2) Dropped image File (local file OR cross-browser binary image drag) — works even if an image is already loaded!
+    if (dt.files && dt.files.length > 0) {
+      for (const f of dt.files) {
+        if ((f.type && f.type.startsWith('image/')) || /\\.(jpe?g|png|webp|gif|bmp|tif|tiff)$/i.test(f.name || '')) {
+          sendImageFile(f);
           return;
         }
       }
     }
-    // 2) Copied URL (unless already focused inside another text box)
+
+    // 3) Cross-browser URL MIME types: Firefox text/x-moz-url, text/uri-list, text/plain
+    const directUrl = extractHttpUrl(dt.getData('text/x-moz-url') || '')
+                   || extractHttpUrl(dt.getData('text/uri-list') || '')
+                   || extractHttpUrl(dt.getData('text/plain') || '');
+    if (directUrl) {
+      triggerUrlFetch(directUrl);
+      return;
+    }
+
+    // 4) Async DataTransferItem fallback (some cross-browser drags expose items without sync getData)
+    for (const item of (dt.items || [])) {
+      if (item.kind === 'file' && item.type && item.type.startsWith('image/')) {
+        const f = item.getAsFile();
+        if (f) { sendImageFile(f); return; }
+      }
+      if (item.kind === 'string' && (item.type === 'text/html' || item.type === 'text/uri-list' || item.type === 'text/plain')) {
+        item.getAsString((str) => {
+          const u = item.type === 'text/html' ? extractImgUrlFromHtml(str) : extractHttpUrl(str);
+          if (u) {
+            if (u.startsWith('data:image/')) triggerB64Fetch(u);
+            else triggerUrlFetch(u);
+          }
+        });
+        return;
+      }
+    }
+  }, true);
+
+  // Global Ctrl+V paste: works repeatedly for BOTH copied bitmaps and image URLs (even if an image is already loaded!)
+  window.addEventListener('paste', (e) => {
+    const cd = e.clipboardData;
+    if (!cd) return;
+    // 1) Copied bitmap image
+    for (const item of (cd.items || [])) {
+      if (item.type && item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) {
+          e.preventDefault();
+          sendImageFile(file);
+          return;
+        }
+      }
+    }
+    // 2) Copied HTML <img> or URL (unless focused inside a different text box)
     const active = document.activeElement;
     if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') && !active.closest('#herb-url-in')) {
       return;
     }
-    const text = (cd.getData('text/plain') || '').trim();
-    if (/^https?:\\/\\//i.test(text)) {
+    const htmlUrl = extractImgUrlFromHtml(cd.getData('text/html') || '');
+    if (htmlUrl) {
       e.preventDefault();
-      triggerUrlFetch(text);
+      if (htmlUrl.startsWith('data:image/')) triggerB64Fetch(htmlUrl);
+      else triggerUrlFetch(htmlUrl);
+      return;
+    }
+    const textUrl = extractHttpUrl(cd.getData('text/plain') || '');
+    if (textUrl) {
+      e.preventDefault();
+      triggerUrlFetch(textUrl);
     }
   });
 }
@@ -1021,10 +1208,10 @@ def _image_kwargs() -> dict:
     )
 
 
-with gr.Blocks(title="Herbarium ID", js=_CAPTURE_JS) as demo:
+with gr.Blocks(title="Herbarium ID", js=_CAPTURE_JS, css=_CUSTOM_CSS) as demo:
     gr.Markdown("# 🌿 Herbarium Specimen Identification")
     gr.Markdown(
-        "**Drag & drop** a local file *or* an image from another browser tab (GBIF, JACQ, Kew), **paste (`Ctrl+V`)** "
+        "**Drag & drop** a local file *or* an image from another browser window (GBIF, JACQ, Kew, Smithsonian), **paste (`Ctrl+V`)** "
         "a copied image or image URL, or upload below. Returns **Family**, **Genus** (*most reliable*), and **Species** (`τ = -0.50`) "
         "with a **per-family calibrated RMD novelty check**. "
         "Need offline field use on Android? [Download the Android Field App (`v1.0.11`)](https://github.com/ggosline/herbarium-field-id/releases/latest)."
@@ -1035,11 +1222,13 @@ with gr.Blocks(title="Herbarium ID", js=_CAPTURE_JS) as demo:
             with gr.Row():
                 url_in = gr.Textbox(
                     elem_id="herb-url-in",
-                    placeholder="Or paste / drop an image URL (e.g. https://object.jacq.org/europeana/W/64159.jpg)…",
+                    placeholder="Or paste / drop an image or GBIF occurrence URL…",
                     show_label=False,
                     scale=4,
                 )
                 url_btn = gr.Button("Fetch URL", elem_id="herb-url-btn", variant="secondary", scale=1, min_width=100)
+            b64_in = gr.Textbox(elem_id="herb-b64-in", elem_classes=["herb-hidden"], show_label=False)
+            b64_btn = gr.Button("", elem_id="herb-b64-btn", elem_classes=["herb-hidden"])
             run = gr.Button("Identify Specimen", variant="primary", size="lg")
             with gr.Accordion("Model Picker & Options", open=False):
                 search = gr.Textbox(
@@ -1059,7 +1248,7 @@ with gr.Blocks(title="Herbarium ID", js=_CAPTURE_JS) as demo:
                     lon_in = gr.Number(label="Longitude (° — geo models)", value=None,
                                        minimum=-180, maximum=180)
         with gr.Column(scale=1):
-            # Prominent 4-Tier Novelty Hero Card FIRST (exact parity with Android v1.0.10!)
+            # Prominent 4-Tier Novelty Hero Card FIRST (exact parity with Android v1.0.11!)
             novelty_out = gr.HTML(visible=False)
             family_out = gr.Label(num_top_classes=3,
                                   label="Family — top 3",
@@ -1079,6 +1268,7 @@ with gr.Blocks(title="Herbarium ID", js=_CAPTURE_JS) as demo:
     img.input(fn=identify, inputs=[img, model_dd, lat_in, lon_in], outputs=outputs)
     url_btn.click(fn=identify_url, inputs=[url_in, model_dd, lat_in, lon_in], outputs=url_outputs)
     url_in.submit(fn=identify_url, inputs=[url_in, model_dd, lat_in, lon_in], outputs=url_outputs)
+    b64_btn.click(fn=identify_url, inputs=[b64_in, model_dd, lat_in, lon_in], outputs=url_outputs)
 
 
 # ---------------------------------------------------------------------------
