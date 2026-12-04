@@ -674,13 +674,15 @@ def _identify_onnx_pack(image: Image.Image, entry: dict[str, Any]):
     emb = outs[3][0] if len(outs) >= 4 else None
 
     temp = max(float(meta.get("temperature", 0.6845)), 0.05)
+    temp_ge = max(float(meta.get("temperature_genus", 0.670)), 0.05)
+    temp_fa = max(float(meta.get("temperature_family", 0.590)), 0.05)
     tau = float(meta.get("recommended_tau", -0.5))
     lp = bundle["log_prior"]
     adj_sp = (sp_lg + (tau * lp if len(lp) == len(sp_lg) else 0.0)) / temp
 
     sp_p = _softmax_np(adj_sp)
-    ge_p = _softmax_np(ge_lg)
-    fa_p = _softmax_np(fa_lg)
+    ge_p = _softmax_np(ge_lg / temp_ge)
+    fa_p = _softmax_np(fa_lg / temp_fa)
 
     sp_dict = _topk_np(sp_p, meta["species"], TOPK)
     ge_dict = _topk_np(ge_p, meta["genus"], TOPK)
@@ -716,7 +718,9 @@ def _identify_onnx_pack(image: Image.Image, entry: dict[str, Any]):
                 frac = (rmd - float(cdf[idx - 1])) / max(float(cdf[idx] - cdf[idx - 1]), 1e-8)
                 rmd_pct = ((idx - 1) + frac) * (100.0 / (nov["num_cdf"] - 1))
 
-    is_t3 = (ge_conf < 0.50) or (fa_conf < 0.60)
+    # Calibrated Genus (T=0.670) & Family (T=0.590) heads undo ε=0.1 label-smoothing compression.
+    # Also guard against a rare-family head overriding a very high-confidence species match.
+    is_t3 = ((ge_conf < 0.65) or (fa_conf < 0.75)) and (sp_conf < 0.85)
     gap = ge_conf - sp_conf
     if has_fam_norm and rmd_pct is not None:
         is_t1 = (not is_t3) and ge_conf >= 0.70 and (
@@ -766,6 +770,8 @@ def _identify_onnx_pack(image: Image.Image, entry: dict[str, Any]):
         expl = (
             f"Confident match ({sp_str} species, {ge_str} genus). Elevated embedding distance ({rmd_pct:.0f}th pct {rmd_scope}) — often caused by lighting, angle, or unusual preservation."
             if high_rmd else
+            f"Confident species match ({sp_str}; Genus {ge_str}, Family {fa_str}). Family head was less certain — check the Family & Genus ranks below (or try the full-resolution image if you dragged a small thumbnail)."
+            if fa_conf < 0.70 else
             f"Confident match across Family ({fa_str}), Genus ({ge_str}), and Species ({sp_str})."
         )
         if sp_conf >= 0.999:
