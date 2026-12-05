@@ -995,7 +995,16 @@ def _filter_models(query: str, current: str):
 #    browsers deliver as a URL, not a File) OR press Ctrl+V with an image URL or
 #    copied image anywhere on the page!
 _CUSTOM_CSS = """
-.herb-hidden { display: none !important; }
+.herb-hidden {
+  position: fixed !important;
+  left: -9999px !important;
+  top: -9999px !important;
+  width: 1px !important;
+  height: 1px !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  overflow: hidden !important;
+}
 body.herb-drop-active {
   outline: 4px dashed #16a34a !important;
   outline-offset: -8px;
@@ -1014,15 +1023,27 @@ _CAPTURE_JS = """
   }
 
   const setGradioInputAndClick = (boxSelector, btnSelector, val) => {
-    const input = document.querySelector(boxSelector + ' input, ' + boxSelector + ' textarea');
-    const btn = document.querySelector(btnSelector);
-    if (!input || !btn) return false;
-    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set
-                || Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set;
-    if (setter) setter.call(input, val); else input.value = val;
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    setTimeout(() => btn.click(), 60);
-    return true;
+    try {
+      const input = document.querySelector(boxSelector + ' textarea, ' + boxSelector + ' input');
+      const btn = document.querySelector(btnSelector);
+      if (!input || !btn) {
+        console.warn('[HerbariumID] missing bridge element:', boxSelector, btnSelector);
+        return false;
+      }
+      const proto = input.tagName === 'TEXTAREA'
+        ? window.HTMLTextAreaElement.prototype
+        : window.HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      if (setter) setter.call(input, val);
+      else input.value = val;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      setTimeout(() => btn.click(), 80);
+      return true;
+    } catch (err) {
+      console.error('[HerbariumID] bridge error:', err);
+      return false;
+    }
   };
 
   const triggerUrlFetch = (url) => setGradioInputAndClick('#herb-url-in', '#herb-url-btn', url);
@@ -1174,9 +1195,16 @@ _CAPTURE_JS = """
         }
       }
     }
-    // 2) Copied HTML <img> or URL (unless focused inside a different text box)
+    // 2) If focused inside ANY text input/textarea, NEVER block native paste!
+    //    If it's the URL box itself, simply auto-click "Fetch URL" once native paste settles.
     const active = document.activeElement;
-    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') && !active.closest('#herb-url-in')) {
+    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) {
+      if (active.closest('#herb-url-in')) {
+        setTimeout(() => {
+          const btn = document.querySelector('#herb-url-btn');
+          if (btn) btn.click();
+        }, 120);
+      }
       return;
     }
     const htmlUrl = extractImgUrlFromHtml(cd.getData('text/html') || '');
