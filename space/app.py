@@ -603,7 +603,7 @@ def _fmt_pct(p: float) -> str:
 
 def _render_novelty_html(tier: int, headline: str, explanation: str, chips: list[str],
                          rmd_pct: float | None, rmd_scope: str, elapsed_s: float | None = None,
-                         warning_note: str | None = None) -> str:
+                         warning_note: str | None = None, show_meter: bool | None = None) -> str:
     styles = {
         1: ("background:linear-gradient(135deg,#7f1d1d 0%,#b91c1c 60%,#9a3412 100%);color:#fff;border:2px solid #fbbf24;",
             "background:#fbbf24;color:#450a0a;", "★ POSSIBLE NEW SPECIES"),
@@ -622,7 +622,9 @@ def _render_novelty_html(tier: int, headline: str, explanation: str, chips: list
         for c in chips
     )
     meter_html = ""
-    if rmd_pct is not None and tier in (1, 2):
+    if show_meter is None:
+        show_meter = tier in (1, 2)
+    if rmd_pct is not None and show_meter:
         pos = max(2.0, min(98.0, float(rmd_pct)))
         box_bg = "rgba(0,0,0,0.22)" if tier == 1 else "rgba(255,255,255,0.72)"
         meter_html = (
@@ -759,9 +761,35 @@ def _identify_onnx_pack(image: Image.Image, entry: dict[str, Any]):
             chips.append(f"Novelty ({rmd_scope}): {rmd_pct:.0f}th pct")
     elif is_t3:
         tier = 3
-        headline = "Low Confidence — Possible Untrained Taxon"
-        expl = f"Family ({fa_conf:.0%}) or Genus ({ge_conf:.0%}) confidence is low. Active pack covers {meta.get('covered_summary', '72 families')}."
-        chips = [f"Family: {fa_conf:.0%}", f"Genus: {ge_conf:.0%}"]
+        ge_vals = list(ge_dict.values())
+        ge_conf2 = ge_vals[1] if len(ge_vals) > 1 else 0.0
+        ge_ratio = ge_conf / max(ge_conf2, 1e-4)
+        fam_conf_novel = (fa_conf >= 0.90) and (rmd_pct is not None and rmd_pct >= 92.0)
+        if fam_conf_novel:
+            headline = f"Uncertain Genus in {top_fa_name} — High Novelty"
+            if ge_ratio >= 3.0:
+                expl = (
+                    f"Family {top_fa_name} is confident ({fa_conf:.0%}) and embedding novelty is very high "
+                    f"({rmd_pct:.0f}th pct {rmd_scope}), with {top_ge_name} leading ({ge_conf:.0%}, {ge_ratio:.0f}× above #2). "
+                    f"Could be an untrained family resembling {top_fa_name}, OR a novel/unrepresented species in a rare genus."
+                )
+            else:
+                expl = (
+                    f"Family {top_fa_name} is confident ({fa_conf:.0%}) and embedding novelty is very high "
+                    f"({rmd_pct:.0f}th pct {rmd_scope}), but Genus is uncertain ({top_ge_name} {ge_conf:.0%}). "
+                    f"Could be an untrained family resembling {top_fa_name}, OR an unrepresented genus/species."
+                )
+            chips = [
+                f"Family: {top_fa_name} {fa_conf:.0%}",
+                f"Top Genus: {top_ge_name} {ge_conf:.0%}",
+                f"Novelty ({rmd_scope}): {rmd_pct:.0f}th pct",
+            ]
+        else:
+            headline = "Low Confidence — Possible Untrained Taxon"
+            expl = f"Family ({fa_conf:.0%}) or Genus ({ge_conf:.0%}) confidence is low. Active pack covers {meta.get('covered_summary', '72 families')}."
+            chips = [f"Family: {fa_conf:.0%}", f"Genus: {ge_conf:.0%}"]
+            if rmd_pct is not None:
+                chips.append(f"Novelty ({rmd_scope}): {rmd_pct:.0f}th pct")
     else:
         tier = 4
         headline = top_sp_name
@@ -799,8 +827,10 @@ def _identify_onnx_pack(image: Image.Image, entry: dict[str, Any]):
         notice = f"⚠️ **{len(excl_genus)} rare *{top_ge_name}* species were omitted from training** — verify before declaring new:\n\n{shown}{more}"
 
     elapsed = time.time() - t0
+    show_meter = (tier in (1, 2)) or (tier == 3 and fa_conf >= 0.90)
     verdict_html = _render_novelty_html(
-        tier, headline, expl, chips, rmd_pct, rmd_scope, elapsed, warning_note=warning_note
+        tier, headline, expl, chips, rmd_pct, rmd_scope, elapsed,
+        warning_note=warning_note, show_meter=show_meter,
     )
     return (
         sp_dict,
@@ -1242,7 +1272,7 @@ with gr.Blocks(title="Herbarium ID", js=_CAPTURE_JS, css=_CUSTOM_CSS) as demo:
         "**Drag & drop** a local file *or* an image from another browser window (GBIF, JACQ, Kew, Smithsonian), **paste (`Ctrl+V`)** "
         "a copied image or image URL, or upload below. Returns **Family**, **Genus** (*most reliable*), and **Species** (`τ = -0.50`) "
         "with a **per-family calibrated RMD novelty check**. "
-        "Need offline field use on Android? [Download the Android Field App (`v1.0.11`)](https://github.com/ggosline/herbarium-field-id/releases/latest)."
+        "Need offline field use on Android? [Download the Android Field App (`v1.0.12`)](https://github.com/ggosline/herbarium-field-id/releases/latest)."
     )
     with gr.Row():
         with gr.Column(scale=1):
